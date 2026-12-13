@@ -1,0 +1,37 @@
+package com.example.queue
+
+import android.content.*
+import android.net.Uri
+import android.widget.Toast
+
+const val COUNTRY_CODE = "964" // العراق
+var GRACE_MINUTES = 5
+
+var QUICK_COUNTS = "1 2 4 6"
+
+// يقبل الأرقام العربية وأي فاصل بينها
+fun parseCounts(s: String) = s.map { it.digitToIntOrNull()?.toString() ?: " " }.joinToString("")
+    .split(" ").mapNotNull { it.toIntOrNull() }.filter { it in 1..30 }.distinct().sorted().take(12)
+
+private fun message(t: Ticket) =
+    "مكانك جاهز! رقم دورك ${t.number}. يرجى الحضور خلال $GRACE_MINUTES دقائق."
+
+fun intl(phone: String) = when {
+    phone.startsWith("00") -> phone.drop(2)
+    phone.startsWith("0") -> COUNTRY_CODE + phone.drop(1)
+    phone.length == 10 && phone.startsWith("7") -> COUNTRY_CODE + phone
+    else -> phone
+}
+
+private fun Context.open(i: Intent) = try { startActivity(i) } catch (e: ActivityNotFoundException) {
+    Toast.makeText(this, "لا يوجد تطبيق مناسب", Toast.LENGTH_LONG).show()
+}
+
+fun Context.whatsapp(t: Ticket) = open(Intent(Intent.ACTION_VIEW,
+    Uri.parse("https://wa.me/${intl(t.phone)}?text=${Uri.encode(message(t))}")))
+
+fun Context.sms(t: Ticket) = open(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${t.phone}"))
+    .putExtra("sms_body", message(t)))
+
+// يفتح تطبيق الاتصال بالرقم جاهزاً (لا يحتاج صلاحية، والموظف يضغط اتصال بنفسه)
+fun Context.dial(t: Ticket) = open(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${t.phone}")))

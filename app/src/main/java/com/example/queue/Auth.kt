@@ -1,0 +1,123 @@
+package com.example.queue
+
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.security.MessageDigest
+import java.util.Calendar
+
+private fun Context.prefs() = getSharedPreferences("settings", Context.MODE_PRIVATE)
+private fun hash(pin: String) = MessageDigest.getInstance("SHA-256")
+    .digest(pin.toByteArray()).joinToString("") { "%02x".format(it) }
+private fun Context.toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+// role: 0 غير مسجل، 1 موظف، 2 مدير
+@Composable
+fun Gate() {
+    val context = LocalContext.current
+    val prefs = remember {
+        context.prefs().also {
+            GRACE_MINUTES = it.getInt("grace", 5)
+            QUICK_COUNTS = it.getString("quick", "1 2 4 6")!!
+        }
+    }
+    var role by rememberSaveable { mutableIntStateOf(0) }
+    var setup by remember { mutableStateOf(!prefs.contains("manager")) }
+    var pin by remember { mutableStateOf("") }
+    var staff by remember { mutableStateOf("") }
+    if (role > 0) { App(manager = role == 2, logout = { role = 0 }); return }
+    Column(Modifier.safeDrawingPadding().fillMaxWidth().verticalScroll(rememberScrollState())
+        .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 600.dp).padding(16.dp)) {
+        Panel {
+            Text(if (setup) "أول تشغيل: أنشئ الرمزين (4 أرقام أو أكثر)" else "أدخل رمز الدخول")
+            NumberField(pin, if (setup) "رمز المدير" else "PIN", true) { pin = it }
+            if (setup) NumberField(staff, "رمز الموظف", true) { staff = it }
+            Btn(if (setup) "حفظ" else "دخول", Primary, Modifier.fillMaxWidth()) {
+                if (setup) {
+                    if (pin.length >= 4 && staff.length >= 4 && pin != staff) {
+                        prefs.edit().putString("manager", hash(pin)).putString("staff", hash(staff)).apply()
+                        setup = false; pin = ""
+                    } else context.toast("رمزان مختلفان من 4 أرقام على الأقل")
+                } else {
+                    role = when (hash(pin)) {
+                        prefs.getString("manager", null) -> 2
+                        prefs.getString("staff", null) -> 1
+                        else -> 0.also { context.toast("رمز خاطئ") }
+                    }
+                    pin = ""
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Admin(vm: QueueViewModel) {
+    val context = LocalContext.current
+    val flow = remember {
+        vm.since(Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
+        }.timeInMillis)
+    }
+    val today by flow.collectAsStateWithLifecycle(emptyList())
+    var grace by remember { mutableStateOf("$GRACE_MINUTES") }
+    var quick by remember { mutableStateOf(QUICK_COUNTS) }
+    var managerPin by remember { mutableStateOf("") }
+    var staffPin by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+        .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 600.dp).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Panel {
+            Text("تقرير اليوم")
+            Text("المسجلون: ${today.size}  •  الأفراد: ${today.sumOf { it.people }}")
+            Text("دخلوا: ${today.count { it.status == Status.SEATED }}  •  ألغوا أو لم يحضروا: ${today.count { it.status == Status.CANCELLED }}")
+        }
+        BackupPanel { grace = "$GRACE_MINUTES"; quick = QUICK_COUNTS }
+        Panel {
+            Text("أزرار عدد الأفراد (افصل بينها بمسافة)")
+            OutlinedTextField(quick, { quick = it }, Modifier.fillMaxWidth(), singleLine = true)
+            Btn("حفظ الأزرار", Primary, Modifier.fillMaxWidth()) {
+                val counts = parseCounts(quick)
+                if (counts.isEmpty()) context.toast("أدخل أرقاماً من 1 إلى 30")
+                else {
+                    QUICK_COUNTS = counts.joinToString(" ")
+                    quick = QUICK_COUNTS
+                    context.prefs().edit().putString("quick", QUICK_COUNTS).apply()
+                    context.toast("تم الحفظ")
+                }
+            }
+        }
+        Panel {
+            Text("الإعدادات")
+            NumberField(grace, "مهلة الحضور بالدقائق") { grace = it }
+            NumberField(managerPin, "رمز مدير جديد (اختياري)", true) { managerPin = it }
+            NumberField(staffPin, "رمز موظف جديد (اختياري)", true) { staffPin = it }
+            Btn("حفظ الإعدادات", Primary, Modifier.fillMaxWidth()) {
+                val p = context.prefs()
+                val m = if (managerPin.isEmpty()) p.getString("manager", "") else hash(managerPin)
+                val s = if (staffPin.isEmpty()) p.getString("staff", "") else hash(staffPin)
+                val minutes = grace.toIntOrNull() ?: 0
+                val shortPin = listOf(managerPin, staffPin).any { it.isNotEmpty() && it.length < 4 }
+                if (minutes !in 1..60 || shortPin || m == s) context.toast("تحقق من القيم")
+                else {
+                    p.edit().putInt("grace", minutes)
+                        .putString("manager", m).putString("staff", s).apply()
+                    GRACE_MINUTES = minutes
+                    managerPin = ""; staffPin = ""
+                    context.toast("تم الحفظ")
+                }
+            }
+        }
+    }
+}
