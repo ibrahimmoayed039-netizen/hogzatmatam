@@ -13,6 +13,8 @@ import android.media.ToneGenerator
 import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import java.util.Locale
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -21,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -60,6 +63,7 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         NIGHT = prefs.getBoolean("night", false)
         FONT = prefs.getFloat("font", 1f)
+        RESTAURANT = prefs.getString("restaurant", "") ?: ""
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 // ألوان أشرطة النظام تتبع الوضع
@@ -74,7 +78,10 @@ class MainActivity : ComponentActivity() {
                 // تكبير الخط فوق إعداد الهاتف نفسه
                 val d = LocalDensity.current
                 CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale * FONT)) {
-                    MaterialTheme(colorScheme = colors) { Surface(Modifier.fillMaxSize()) { Gate() } }
+                    MaterialTheme(colorScheme = colors) {
+                        var splash by rememberSaveable { mutableStateOf(true) }
+                        Surface(Modifier.fillMaxSize()) { if (splash) Splash { splash = false } else Gate() }
+                    }
                 }
             }
         }
@@ -86,6 +93,7 @@ private fun digits(s: String) = s.mapNotNull { it.digitToIntOrNull() }.joinToStr
 
 var NIGHT by mutableStateOf(false)
 var FONT by mutableStateOf(1f)
+var RESTAURANT by mutableStateOf("")
 val Primary = Color(0xFF1E3A5F)
 private val Teal = Color(0xFF0F766E)
 private val Green = Color(0xFF15803D)
@@ -95,6 +103,45 @@ private val Accent get() = if (NIGHT) Color(0xFF93C5FD) else Primary
 private val Muted get() = if (NIGHT) Color(0xFFCBD5E1) else Gray
 private val Round = RoundedCornerShape(14.dp)
 private fun shade(c: Color) = Color(c.red * .65f, c.green * .65f, c.blue * .65f)
+
+// شاشة افتتاحية باسم المطعم عند فتح البرنامج (تُغلق تلقائياً أو بلمسة)
+@Composable
+fun Splash(done: () -> Unit) {
+    val alpha = remember { Animatable(0f) }
+    val scale = remember { Animatable(0.85f) }
+    LaunchedEffect(Unit) {
+        launch { scale.animateTo(1f, tween(900)) }
+        alpha.animateTo(1f, tween(800))
+        delay(1700)
+        alpha.animateTo(0f, tween(400))
+        done()
+    }
+    val name = RESTAURANT.trim().ifEmpty { "طابور المطعم" }
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Primary, Teal)))
+        .clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { done() },
+        contentAlignment = Alignment.Center) {
+        Column(Modifier.padding(32.dp).graphicsLayer { this.alpha = alpha.value; scaleX = scale.value; scaleY = scale.value },
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(120.dp).clip(CircleShape).background(Color.White.copy(alpha = .15f)), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(92.dp).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
+                    Text("🍽️", fontSize = 46.sp)
+                }
+            }
+            Spacer(Modifier.height(28.dp))
+            Text("أهلاً بكم في", color = Color.White.copy(alpha = .8f), fontSize = 18.sp)
+            Spacer(Modifier.height(6.dp))
+            Text(name, color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(18.dp))
+            Box(Modifier.width(72.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = .6f)))
+            Spacer(Modifier.height(18.dp))
+            Text("نظام إدارة طابور الانتظار", color = Color.White.copy(alpha = .75f), fontSize = 15.sp)
+            Spacer(Modifier.height(28.dp))
+            Text("تم بواسطة ابراهيم مؤيد عطارباشي", color = Color.White.copy(alpha = .85f), fontSize = 14.sp, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(4.dp))
+            Text("شركة المسار الذهبي", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        }
+    }
+}
 
 // زر مجسم: طبقة داكنة أسفل الوجه مع ظل
 @Composable
@@ -173,7 +220,7 @@ fun Header(list: List<Ticket>, logout: () -> Unit) {
         .shadow(10.dp, Round).clip(Round).background(Brush.horizontalGradient(listOf(Primary, Teal)))
     if (wide) Row(box.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("طابور المطعم", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(RESTAURANT.ifBlank { "طابور المطعم" }, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(counts, color = Color.White)
         Row {
             TextButton(zoom) { Text("🔠 $size", color = Color.White) }
@@ -181,7 +228,7 @@ fun Header(list: List<Ticket>, logout: () -> Unit) {
             TextButton(logout) { Text("🔒 خروج", color = Color.White) }
         }
     } else Column(box.padding(18.dp)) {
-        Text("طابور المطعم", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text(RESTAURANT.ifBlank { "طابور المطعم" }, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(counts, color = Color.White)
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             TextButton(logout) { Text("🔒 تسجيل الخروج", color = Color.White) }
@@ -199,8 +246,8 @@ fun NumberField(value: String, label: String, secret: Boolean = false, onChange:
 
 @Composable
 fun TypeChips(family: Boolean, onChange: (Boolean) -> Unit) = Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-    Btn("👨‍👩‍👧 عائلة", if (family) Primary else Gray, Modifier.weight(1f)) { onChange(true) }
-    Btn("🧑 شباب", if (!family) Primary else Gray, Modifier.weight(1f)) { onChange(false) }
+    Btn("👨‍👩‍👧 عائلة", if (family) Green else Gray, Modifier.weight(1f)) { onChange(true) }
+    Btn("🧑 شباب", if (!family) Green else Gray, Modifier.weight(1f)) { onChange(false) }
 }
 
 // فئة الطاولة: مقعدان، 4، 6، أو أكثر
@@ -229,7 +276,7 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
             parseCounts(QUICK_COUNTS).chunked(4).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { n ->
-                        Btn("$n", if (people == "$n") Primary else Gray, Modifier.weight(1f)) { people = "$n" }
+                        Btn("$n", if (people == "$n") Green else Gray, Modifier.weight(1f)) { people = "$n" }
                     }
                 }
             }
@@ -273,7 +320,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(true to "👨‍👩‍👧 العوائل", false to "🧑 الشباب").forEach { (type, name) ->
-                    Btn("$name (${list.count { it.family == type }})", if (family == type) Primary else Gray,
+                    Btn("$name (${list.count { it.family == type }})", if (family == type) Green else Gray,
                         Modifier.weight(1f)) { family = type }
                 }
             }

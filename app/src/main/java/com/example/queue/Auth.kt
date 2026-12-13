@@ -30,6 +30,7 @@ fun Gate() {
         context.prefs().also {
             GRACE_MINUTES = it.getInt("grace", 5)
             QUICK_COUNTS = it.getString("quick", "1 2 4 6")!!
+            RESTAURANT = it.getString("restaurant", "")!!
         }
     }
     var role by rememberSaveable { mutableIntStateOf(0) }
@@ -72,6 +73,7 @@ fun Admin(vm: QueueViewModel) {
     }
     val today by flow.collectAsStateWithLifecycle(emptyList())
     var grace by remember { mutableStateOf("$GRACE_MINUTES") }
+    var restaurant by remember { mutableStateOf(RESTAURANT) }
     var quick by remember { mutableStateOf(QUICK_COUNTS) }
     var managerPin by remember { mutableStateOf("") }
     var staffPin by remember { mutableStateOf("") }
@@ -83,7 +85,7 @@ fun Admin(vm: QueueViewModel) {
             Text("المسجلون: ${today.size}  •  الأفراد: ${today.sumOf { it.people }}")
             Text("دخلوا: ${today.count { it.status == Status.SEATED }}  •  ألغوا أو لم يحضروا: ${today.count { it.status == Status.CANCELLED }}")
         }
-        BackupPanel { grace = "$GRACE_MINUTES"; quick = QUICK_COUNTS }
+        BackupPanel { grace = "$GRACE_MINUTES"; quick = QUICK_COUNTS; restaurant = RESTAURANT }
         Panel {
             Text("أزرار عدد الأفراد (افصل بينها بمسافة)")
             OutlinedTextField(quick, { quick = it }, Modifier.fillMaxWidth(), singleLine = true)
@@ -100,6 +102,8 @@ fun Admin(vm: QueueViewModel) {
         }
         Panel {
             Text("الإعدادات")
+            OutlinedTextField(restaurant, { restaurant = it.take(40) }, Modifier.fillMaxWidth(), singleLine = true,
+                label = { Text("اسم المطعم (يظهر في العنوان ورسالة الترحيب)") })
             NumberField(grace, "مهلة الحضور بالدقائق") { grace = it }
             NumberField(managerPin, "رمز مدير جديد (اختياري)", true) { managerPin = it }
             NumberField(staffPin, "رمز موظف جديد (اختياري)", true) { staffPin = it }
@@ -111,7 +115,8 @@ fun Admin(vm: QueueViewModel) {
                 val shortPin = listOf(managerPin, staffPin).any { it.isNotEmpty() && it.length < 4 }
                 if (minutes !in 1..60 || shortPin || m == s) context.toast("تحقق من القيم")
                 else {
-                    p.edit().putInt("grace", minutes)
+                    RESTAURANT = restaurant.trim()
+                    p.edit().putInt("grace", minutes).putString("restaurant", RESTAURANT)
                         .putString("manager", m).putString("staff", s).apply()
                     GRACE_MINUTES = minutes
                     managerPin = ""; staffPin = ""

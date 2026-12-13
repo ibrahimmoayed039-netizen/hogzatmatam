@@ -13,8 +13,12 @@ var QUICK_COUNTS = "1 2 4 6"
 fun parseCounts(s: String) = s.map { it.digitToIntOrNull()?.toString() ?: " " }.joinToString("")
     .split(" ").mapNotNull { it.toIntOrNull() }.filter { it in 1..30 }.distinct().sorted().take(12)
 
-private fun message(t: Ticket) =
-    "مكانك جاهز! رقم دورك ${t.number}. يرجى الحضور خلال $GRACE_MINUTES دقائق."
+// رسالة ترحيب باسم المطعم (تُحذف جملة الترحيب إن لم يُدخل المدير اسماً)
+private fun message(t: Ticket): String {
+    val name = RESTAURANT.trim()
+    val welcome = if (name.isEmpty()) "أهلاً بك 🌹" else "أهلاً بك في $name 🌹"
+    return "$welcome\nمكانك جاهز! رقم دورك ${t.number}. يرجى الحضور خلال $GRACE_MINUTES دقائق.\nنتشرف بخدمتك."
+}
 
 fun intl(phone: String) = when {
     phone.startsWith("00") -> phone.drop(2)
