@@ -15,6 +15,7 @@ import android.widget.Toast
 import java.util.Locale
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,6 +25,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -54,7 +57,19 @@ class QueueViewModel(app: Application) : AndroidViewModel(app) {
     fun since(time: Long) = dao.since(time)
     fun register(phone: String, people: Int, family: Boolean, name: String, done: (Ticket) -> Unit) =
         viewModelScope.launch { done(dao.register(phone, people, family, name)) }
-    fun update(t: Ticket) = viewModelScope.launch { dao.update(t) }
+    // آخر 10 حالات سابقة للتذاكر، لزر التراجع
+    private val history = mutableStateListOf<Ticket>()
+    val canUndo get() = history.isNotEmpty()
+    val lastNumber get() = history.lastOrNull()?.number
+    fun update(t: Ticket) = viewModelScope.launch {
+        dao.byId(t.id)?.let { history.add(it); if (history.size > 10) history.removeAt(0) }
+        dao.update(t)
+    }
+    // يعيد التذكرة الأخيرة المتغيرة إلى حالتها السابقة
+    fun undo() = viewModelScope.launch {
+        val prev = history.removeLastOrNull() ?: return@launch
+        dao.update(prev)
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -64,6 +79,8 @@ class MainActivity : ComponentActivity() {
         NIGHT = prefs.getBoolean("night", false)
         FONT = prefs.getFloat("font", 1f)
         RESTAURANT = prefs.getString("restaurant", "") ?: ""
+        loadLogo()
+        BRAND = Color(prefs.getInt("brand", DefaultBrand.toArgb()))
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 // ألوان أشرطة النظام تتبع الوضع
@@ -94,7 +111,13 @@ private fun digits(s: String) = s.mapNotNull { it.digitToIntOrNull() }.joinToStr
 var NIGHT by mutableStateOf(false)
 var FONT by mutableStateOf(1f)
 var RESTAURANT by mutableStateOf("")
-val Primary = Color(0xFF1E3A5F)
+// لون هوية المطعم: يختاره المدير ويحل محل الكحلي في العنوان والأزرار والشاشة الافتتاحية
+val DefaultBrand = Color(0xFF1E3A5F)
+var BRAND by mutableStateOf(DefaultBrand)
+val Primary get() = BRAND
+val BrandChoices = listOf(
+    Color(0xFF1E3A5F), Color(0xFF1D4ED8), Color(0xFF6D28D9), Color(0xFF9D174D),
+    Color(0xFFB91C1C), Color(0xFFC2410C), Color(0xFF92400E), Color(0xFF1F2937))
 private val Teal = Color(0xFF0F766E)
 private val Green = Color(0xFF15803D)
 val Gray = Color(0xFF475569)
@@ -124,7 +147,9 @@ fun Splash(done: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(120.dp).clip(CircleShape).background(Color.White.copy(alpha = .15f)), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(92.dp).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
-                    Text("🍽️", fontSize = 46.sp)
+                    val logo = LOGO
+                    if (logo != null) Image(logo, null, Modifier.size(78.dp), contentScale = ContentScale.Fit)
+                    else Text("🍽️", fontSize = 46.sp)
                 }
             }
             Spacer(Modifier.height(28.dp))
@@ -140,6 +165,23 @@ fun Splash(done: () -> Unit) {
             Spacer(Modifier.height(4.dp))
             Text("شركة المسار الذهبي", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
         }
+    }
+}
+
+// وقت التسجيل بصيغة 7:45 م، ومدة الانتظار منذ التسجيل
+private fun clock(ms: Long): String {
+    val c = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+    val h = c.get(java.util.Calendar.HOUR).let { if (it == 0) 12 else it }
+    val ampm = if (c.get(java.util.Calendar.AM_PM) == java.util.Calendar.AM) "ص" else "م"
+    return "%d:%02d %s".format(Locale.US, h, c.get(java.util.Calendar.MINUTE), ampm)
+}
+
+private fun waited(ms: Long): String {
+    val m = (ms / 60_000).toInt().coerceAtLeast(0)
+    return when {
+        m < 1 -> "الآن"
+        m < 60 -> "منذ $m د"
+        else -> "منذ ${m / 60} س ${m % 60} د"
     }
 }
 
@@ -325,6 +367,9 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                 }
             }
         }
+        if (vm.canUndo) item(span = { GridItemSpan(maxLineSpan) }) {
+            Btn("↩️ تراجع عن آخر تغيير (رقم ${vm.lastNumber})", Color(0xFFB45309), Modifier.fillMaxWidth()) { vm.undo() }
+        }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Panel {
                 NumberField(seats, "طاولة فرغت؟ أدخل عدد مقاعدها") { seats = it }
@@ -353,6 +398,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                         if (t.name.isNotEmpty()) Text(t.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         Text("${t.people} أفراد • ${if (t.family) "عائلة" else "شباب"}", fontWeight = FontWeight.Bold)
                         Text(t.phone, color = Muted)
+                        Text("🕒 سُجّل ${clock(t.createdAt)} • ${waited(now - t.createdAt)}", color = Muted)
                         t.calledAt?.let {
                             val left = (it + GRACE_MINUTES * 60_000 - now) / 1000
                             Text(if (left > 0) "⏱ %d:%02d".format(left / 60, left % 60) else "انتهت المهلة", color = Accent)

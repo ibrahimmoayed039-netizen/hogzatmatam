@@ -28,6 +28,7 @@ interface TicketDao {
     @Query("SELECT * FROM Ticket WHERE createdAt >= :since")
     fun since(since: Long): Flow<List<Ticket>>
     @Query("SELECT * FROM Ticket") suspend fun all(): List<Ticket>
+    @Query("SELECT * FROM Ticket WHERE id = :id") suspend fun byId(id: Long): Ticket?
     @Query("DELETE FROM Ticket") suspend fun clear()
     @Insert suspend fun insert(t: Ticket): Long
     @Update suspend fun update(t: Ticket)

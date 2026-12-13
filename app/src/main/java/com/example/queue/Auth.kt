@@ -2,7 +2,19 @@ package com.example.queue
 
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -75,6 +87,9 @@ fun Admin(vm: QueueViewModel) {
     var grace by remember { mutableStateOf("$GRACE_MINUTES") }
     var restaurant by remember { mutableStateOf(RESTAURANT) }
     var quick by remember { mutableStateOf(QUICK_COUNTS) }
+    val pickLogo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) context.toast(if (context.saveLogo(uri)) "تم حفظ الشعار" else "تعذر قراءة الصورة")
+    }
     var managerPin by remember { mutableStateOf("") }
     var staffPin by remember { mutableStateOf("") }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -86,6 +101,30 @@ fun Admin(vm: QueueViewModel) {
             Text("دخلوا: ${today.count { it.status == Status.SEATED }}  •  ألغوا أو لم يحضروا: ${today.count { it.status == Status.CANCELLED }}")
         }
         BackupPanel { grace = "$GRACE_MINUTES"; quick = QUICK_COUNTS; restaurant = RESTAURANT }
+        Panel {
+            Text("لون هوية المطعم (العنوان والأزرار والشاشة الافتتاحية)")
+            BrandChoices.chunked(4).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { c ->
+                        Box(Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(12.dp)).background(c)
+                            .clickable {
+                                BRAND = c
+                                context.prefs().edit().putInt("brand", c.toArgb()).apply()
+                            }, contentAlignment = Alignment.Center) {
+                            if (BRAND == c) Text("✓", color = Color.White, fontSize = 22.sp, textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
+        Panel {
+            Text("شعار المطعم (يظهر في الشاشة الافتتاحية)")
+            LOGO?.let { Image(it, null, Modifier.height(90.dp).align(Alignment.CenterHorizontally), contentScale = ContentScale.Fit) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Btn("🖼️ اختيار الشعار", Primary, Modifier.weight(1f)) { pickLogo.launch("image/*") }
+                if (LOGO != null) Btn("حذف الشعار", Gray, Modifier.weight(1f)) { context.removeLogo() }
+            }
+        }
         Panel {
             Text("أزرار عدد الأفراد (افصل بينها بمسافة)")
             OutlinedTextField(quick, { quick = it }, Modifier.fillMaxWidth(), singleLine = true)
