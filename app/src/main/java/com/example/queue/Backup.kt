@@ -27,6 +27,7 @@ private suspend fun export(c: Context, uri: Uri) {
             .put("createdAt", it.createdAt).put("calledAt", it.calledAt ?: 0L).put("name", it.name))
     }
     val root = JSONObject().put("grace", GRACE_MINUTES).put("tickets", list).put("quick", QUICK_COUNTS).put("restaurant", RESTAURANT)
+        .put("license", c.licenseCode()).put("used", USED)
     c.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(root.toString().toByteArray()) }
 }
 
@@ -51,6 +52,9 @@ private suspend fun restore(c: Context, uri: Uri) {
     c.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
         .putInt("grace", grace).putString("quick", quick).putString("restaurant", restaurant).apply()
     GRACE_MINUTES = grace; QUICK_COUNTS = quick; RESTAURANT = restaurant
+    // الترخيص: يُقبل الكود فقط إن كان صالحاً لهذا الجهاز
+    root.optString("license").takeIf { it.isNotEmpty() }?.let { c.activate(it) }
+    c.mergeUsed(root.optInt("used", 0))
 }
 
 @Composable

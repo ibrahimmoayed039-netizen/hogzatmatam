@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.style.TextAlign
@@ -90,6 +91,9 @@ fun Admin(vm: QueueViewModel) {
     val pickLogo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) context.toast(if (context.saveLogo(uri)) "تم حفظ الشعار" else "تعذر قراءة الصورة")
     }
+    val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) context.toast(if (context.saveCover(uri)) "تم حفظ صورة الواجهة" else "تعذر قراءة الصورة")
+    }
     var managerPin by remember { mutableStateOf("") }
     var staffPin by remember { mutableStateOf("") }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -100,6 +104,7 @@ fun Admin(vm: QueueViewModel) {
             Text("المسجلون: ${today.size}  •  الأفراد: ${today.sumOf { it.people }}")
             Text("دخلوا: ${today.count { it.status == Status.SEATED }}  •  ألغوا أو لم يحضروا: ${today.count { it.status == Status.CANCELLED }}")
         }
+        LicensePanel()
         BackupPanel { grace = "$GRACE_MINUTES"; quick = QUICK_COUNTS; restaurant = RESTAURANT }
         Panel {
             Text("لون هوية المطعم (العنوان والأزرار والشاشة الافتتاحية)")
@@ -119,10 +124,18 @@ fun Admin(vm: QueueViewModel) {
         }
         Panel {
             Text("شعار المطعم (يظهر في الشاشة الافتتاحية)")
-            LOGO?.let { Image(it, null, Modifier.height(90.dp).align(Alignment.CenterHorizontally), contentScale = ContentScale.Fit) }
+            LOGO?.let { Image(it, null, Modifier.size(110.dp).clip(CircleShape).align(Alignment.CenterHorizontally), contentScale = ContentScale.Crop) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Btn("🖼️ اختيار الشعار", Primary, Modifier.weight(1f)) { pickLogo.launch("image/*") }
                 if (LOGO != null) Btn("حذف الشعار", Gray, Modifier.weight(1f)) { context.removeLogo() }
+            }
+        }
+        Panel {
+            Text("صورة الواجهة الكاملة (خلفية الشاشة الافتتاحية)")
+            COVER?.let { Image(it, null, Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Btn("🖼️ اختيار صورة الواجهة", Primary, Modifier.weight(1f)) { pickCover.launch("image/*") }
+                if (COVER != null) Btn("حذف الصورة", Gray, Modifier.weight(1f)) { context.removeCover() }
             }
         }
         Panel {

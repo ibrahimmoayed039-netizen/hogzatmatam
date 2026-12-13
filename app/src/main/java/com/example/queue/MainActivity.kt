@@ -56,7 +56,13 @@ class QueueViewModel(app: Application) : AndroidViewModel(app) {
     val tickets = dao.active()
     fun since(time: Long) = dao.since(time)
     fun register(phone: String, people: Int, family: Boolean, name: String, done: (Ticket) -> Unit) =
-        viewModelScope.launch { done(dao.register(phone, people, family, name)) }
+        viewModelScope.launch {
+            // التجربة المجانية: بعد TRIAL_LIMIT طلبات لا يُسجَّل شيء قبل التفعيل
+            if (!LICENSED && USED >= TRIAL_LIMIT) return@launch
+            val t = dao.register(phone, people, family, name)
+            getApplication<Application>().countRegistration()
+            done(t)
+        }
     // آخر 10 حالات سابقة للتذاكر، لزر التراجع
     private val history = mutableStateListOf<Ticket>()
     val canUndo get() = history.isNotEmpty()
@@ -80,6 +86,7 @@ class MainActivity : ComponentActivity() {
         FONT = prefs.getFloat("font", 1f)
         RESTAURANT = prefs.getString("restaurant", "") ?: ""
         loadLogo()
+        loadLicense()
         BRAND = Color(prefs.getInt("brand", DefaultBrand.toArgb()))
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -143,13 +150,19 @@ fun Splash(done: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Primary, Teal)))
         .clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { done() },
         contentAlignment = Alignment.Center) {
+        // صورة الواجهة الكاملة (إن وُجدت) تملأ الشاشة، مع طبقة داكنة خفيفة ليبقى النص مقروءاً
+        COVER?.let { cover ->
+            Image(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .35f)))
+        }
         Column(Modifier.padding(32.dp).graphicsLayer { this.alpha = alpha.value; scaleX = scale.value; scaleY = scale.value },
             horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(120.dp).clip(CircleShape).background(Color.White.copy(alpha = .15f)), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(92.dp).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(170.dp).clip(CircleShape).background(Color.White.copy(alpha = .15f)), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(150.dp).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
                     val logo = LOGO
-                    if (logo != null) Image(logo, null, Modifier.size(78.dp), contentScale = ContentScale.Fit)
-                    else Text("🍽️", fontSize = 46.sp)
+                    // Crop: الصورة تملأ الدائرة كاملة (تُقص من الأطراف) فلا تظهر طولية أو بحواف بيضاء
+                    if (logo != null) Image(logo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    else Text("🍽️", fontSize = 64.sp)
                 }
             }
             Spacer(Modifier.height(28.dp))
@@ -308,9 +321,13 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
     var people by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
+    val blocked = !LICENSED && USED >= TRIAL_LIMIT
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-        .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 600.dp).padding(12.dp)) {
+        .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 600.dp).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (blocked) LicensePanel()
         Panel {
+            if (!LICENSED && !blocked) Text("نسخة تجريبية: $USED من $TRIAL_LIMIT طلبات", color = Muted)
             OutlinedTextField(name, { name = it.take(30) }, Modifier.fillMaxWidth(),
                 label = { Text("اسم الزبون (اختياري)") }, singleLine = true, shape = Round)
             NumberField(phone, "رقم الهاتف") { phone = it }
@@ -334,7 +351,7 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
             if (count in 1..30) Text("⏳ قبلك: $ahead", Modifier.fillMaxWidth(),
                 color = Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             Btn("✓ تسجيل", Teal, Modifier.fillMaxWidth(),
-                !busy && existing == null && phone.length >= 8 && count in 1..30) {
+                !busy && !blocked && existing == null && phone.length >= 8 && count in 1..30) {
                 busy = true
                 vm.register(phone, count, family, name.trim()) {
                     Toast.makeText(context, "تم التسجيل، رقم الدور ${it.number}، قبلك: $ahead", Toast.LENGTH_LONG).show()
