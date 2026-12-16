@@ -12,18 +12,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 
-// تجربة مجانية بعدد محدد من الطلبات، ثم كود تفعيل مرتبط برقم الجهاز.
+// تجربة مجانية بعدد TRIAL_LIMIT طلباً، ثم كود تفعيل مرتبط برقم الجهاز.
 // الكود توقيع ECDSA P-256 لرقم الجهاز، يولده موقع التفعيل بالمفتاح الخاص، والتطبيق يحمل المفتاح العام فقط.
-const val TRIAL_LIMIT = 10
-private const val PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEX4nhYHg5X+3+aZnXNHSI/om6sEisxgMJQ87yzSZVyswrfb1fCZw2bDmN7lpsUlVpErhJPyu1mZXh8/1fsh2ftA=="
+const val TRIAL_LIMIT = 15
+// رابط خادم التجربة (Google Apps Script، انظر tools/trial_server.gs وtools/SETUP.md).
+// مع الرابط: عدّاد الطلبات يُحفظ على الخادم برقم الجهاز، فلا يتصفّر بمسح التطبيق أو إعادة تثبيته.
+// بدون رابط (فارغ): العدّاد محلي فقط، ويتصفّر بمسح بيانات التطبيق.
+const val TRIAL_URL = ""
+private const val TRIAL_KEY = "change-this-secret" // نفس SECRET في trial_server.gs
+private const val PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeFSmBOgKA8W9ualTHeoCiK6nESYHQmYG2dBm3L+lShcTf8E8VYJdyJaruFJUOEYfsTeQ1jlDdPjKJ3FEs1rgjA=="
 
 var LICENSED by mutableStateOf(false)
 var USED by mutableIntStateOf(0)
+var TRIAL_EXTRA by mutableIntStateOf(0)       // طلبات إضافية يمنحها المدير من الجدول
+var TRIAL_READY by mutableStateOf(false)      // تمت مزامنة العدّاد مع الخادم مرة واحدة على الأقل
 
 // ملف مستقل للترخيص حتى يُنسخ احتياطياً وحده (بدون الرموز وقاعدة الزبائن)
 private fun Context.prefs() = getSharedPreferences("license", Context.MODE_PRIVATE)
@@ -59,15 +73,38 @@ private fun verify(id: String, code: String): Boolean = try {
     false
 }
 
+fun trialCap() = TRIAL_LIMIT + TRIAL_EXTRA
+
+fun Context.trialOpen() = LICENSED || (TRIAL_READY && USED < trialCap())
+
+private fun fetchTrial(c: Context, n: Int): Pair<Int, Int>? = try {
+    val url = URL("$TRIAL_URL?key=${URLEncoder.encode(TRIAL_KEY, "UTF-8")}&id=${deviceId(c)}&n=$n")
+    val conn = url.openConnection() as HttpURLConnection
+    conn.connectTimeout = 10_000; conn.readTimeout = 10_000
+    val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+    conn.disconnect()
+    Pair(j.getInt("used"), j.optInt("extra", 0))
+} catch (e: Exception) {
+    null
+}
+
+// يرسل عدّاد الجهاز للخادم ويأخذ الأكبر بينه وبين المحفوظ عليه. يعيد false عند تعذر الاتصال.
+suspend fun Context.refreshTrial(): Boolean {
+    if (TRIAL_URL.isEmpty() || LICENSED) return true
+    val mine = USED
+    val r = withContext(Dispatchers.IO) { fetchTrial(this@refreshTrial, mine) } ?: return false
+    if (r.first > USED) USED = r.first
+    TRIAL_EXTRA = r.second
+    TRIAL_READY = true
+    prefs().edit().putInt("used", USED).putInt("extra", TRIAL_EXTRA).putBoolean("ready", true).apply()
+    return true
+}
+
 fun Context.loadLicense() {
-    // ترحيل من النسخة السابقة التي حفظت الترخيص في ملف الإعدادات
-    val old = getSharedPreferences("settings", Context.MODE_PRIVATE)
-    if (!prefs().contains("used") && old.contains("used")) {
-        val e = prefs().edit().putInt("used", old.getInt("used", 0))
-        old.getString("license", null)?.let { e.putString("license", it) }
-        e.apply()
-    }
     USED = prefs().getInt("used", 0)
+    TRIAL_EXTRA = prefs().getInt("extra", 0)
+    // بدون خادم لا حاجة للمزامنة، ومعه لا تبدأ التجربة قبل أول اتصال ناجح
+    TRIAL_READY = TRIAL_URL.isEmpty() || prefs().getBoolean("ready", false)
     LICENSED = prefs().getString("license", null)?.let { verify(deviceId(this), it) } ?: false
 }
 
@@ -96,13 +133,23 @@ fun LicensePanel() {
     val context = LocalContext.current
     val id = remember { deviceId(context) }
     var code by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
     Panel {
         if (LICENSED) Text("✅ البرنامج مفعّل على هذا الجهاز", fontWeight = FontWeight.Bold)
         else {
-            Text(if (USED >= TRIAL_LIMIT) "انتهت النسخة التجريبية (${TRIAL_LIMIT} طلبات). أرسل رقم الجهاز إلى شركة المسار الذهبي لتحصل على كود التفعيل."
-                else "نسخة تجريبية: ${USED} من ${TRIAL_LIMIT} طلبات", fontWeight = FontWeight.Bold)
+            Text(when {
+                !TRIAL_READY -> "لبدء النسخة التجريبية ($TRIAL_LIMIT طلباً) يلزم اتصال بالإنترنت لمرة واحدة."
+                USED >= trialCap() -> "انتهت النسخة التجريبية (${trialCap()} طلباً). أرسل رقم الجهاز إلى شركة المسار الذهبي لتحصل على كود التفعيل."
+                else -> "نسخة تجريبية: $USED من ${trialCap()} طلبات"
+            }, fontWeight = FontWeight.Bold)
+            if (!TRIAL_READY) Btn("🔄 إعادة المحاولة", Primary, Modifier.fillMaxWidth()) {
+                scope.launch {
+                    val ok = context.refreshTrial()
+                    Toast.makeText(context, if (ok) "تم" else "تعذر الاتصال بالخادم", Toast.LENGTH_LONG).show()
+                }
+            }
             Text("رقم الجهاز: ${id}")
-            Text("أعدت تثبيت التطبيق؟ أدخل كود التفعيل نفسه، فهو يعمل دائماً على هذا الجهاز، أو استعد نسخة احتياطية من تبويب المدير.")
+            Text("أعدت تثبيت التطبيق؟ أدخل كود التفعيل نفسه، فهو يعمل دائماً على هذا الجهاز. عدّاد التجربة لا يتصفّر بإعادة التثبيت.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Btn("📋 نسخ", Gray, Modifier.weight(1f)) {
                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)

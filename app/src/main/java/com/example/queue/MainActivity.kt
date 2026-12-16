@@ -58,9 +58,11 @@ class QueueViewModel(app: Application) : AndroidViewModel(app) {
     fun register(phone: String, people: Int, family: Boolean, name: String, done: (Ticket) -> Unit) =
         viewModelScope.launch {
             // التجربة المجانية: بعد TRIAL_LIMIT طلبات لا يُسجَّل شيء قبل التفعيل
-            if (!LICENSED && USED >= TRIAL_LIMIT) return@launch
+            val app = getApplication<Application>()
+            if (!app.trialOpen()) return@launch
             val t = dao.register(phone, people, family, name)
-            getApplication<Application>().countRegistration()
+            app.countRegistration()
+            viewModelScope.launch { app.refreshTrial() } // مزامنة العدّاد مع الخادم دون تأخير الواجهة
             done(t)
         }
     // آخر 10 حالات سابقة للتذاكر، لزر التراجع
@@ -321,13 +323,13 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
     var people by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
-    val blocked = !LICENSED && USED >= TRIAL_LIMIT
+    val blocked = !context.trialOpen()
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
         .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 600.dp).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (blocked) LicensePanel()
         Panel {
-            if (!LICENSED && !blocked) Text("نسخة تجريبية: $USED من $TRIAL_LIMIT طلبات", color = Muted)
+            if (!LICENSED && !blocked) Text("نسخة تجريبية: $USED من ${trialCap()} طلبات", color = Muted)
             OutlinedTextField(name, { name = it.take(30) }, Modifier.fillMaxWidth(),
                 label = { Text("اسم الزبون (اختياري)") }, singleLine = true, shape = Round)
             NumberField(phone, "رقم الهاتف") { phone = it }
@@ -367,11 +369,19 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
     val context = LocalContext.current
     var seats by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf(true) }
+    var query by rememberSaveable { mutableStateOf("") }
     val now by produceState(System.currentTimeMillis()) {
         while (true) { delay(1000); value = System.currentTimeMillis() }
     }
     val free = seats.toIntOrNull()
-    val section = list.filter { it.family == family }
+    // البحث: بالاسم أو برقم الدور أو بأي جزء من رقم الهاتف، ويشمل العوائل والشباب معاً
+    val q = query.trim()
+    val qd = digits(q)
+    val searching = q.isNotEmpty()
+    val section = if (searching) list.filter { t ->
+        t.name.contains(q, ignoreCase = true) ||
+            (qd.isNotEmpty() && (t.number.toString() == qd || t.phone.contains(qd)))
+    } else list.filter { it.family == family }
     val shown = if (free == null) section else
         section.filter { it.status == Status.WAITING && it.people <= free }
     LazyVerticalGrid(GridCells.Adaptive(340.dp), contentPadding = PaddingValues(12.dp),
@@ -389,11 +399,22 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Panel {
+                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
+                    label = { Text("🔍 بحث: اسم أو رقم دور أو جزء من الهاتف") },
+                    singleLine = true, shape = Round,
+                    trailingIcon = {
+                        if (searching) Text("✕", Modifier.clickable { query = "" }.padding(12.dp), fontSize = 18.sp)
+                    })
+                if (searching) Text("النتائج: ${section.size}", color = Muted)
+            }
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Panel {
                 NumberField(seats, "طاولة فرغت؟ أدخل عدد مقاعدها") { seats = it }
             }
         }
         if (shown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-            Text("لا يوجد منتظرون", Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            Text(if (searching) "لا توجد نتائج مطابقة" else "لا يوجد منتظرون", Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         }
         items(shown, key = { it.id }) { t ->
             // أخضر، ثم برتقالي في آخر دقيقتين، ثم أحمر

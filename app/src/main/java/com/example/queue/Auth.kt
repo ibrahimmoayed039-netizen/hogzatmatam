@@ -46,6 +46,8 @@ fun Gate() {
             RESTAURANT = it.getString("restaurant", "")!!
         }
     }
+    // يسأل خادم التجربة عند كل فتح للتطبيق (يسجل أول تشغيل لهذا الجهاز مرة واحدة فقط)
+    LaunchedEffect(Unit) { context.refreshTrial() }
     var role by rememberSaveable { mutableIntStateOf(0) }
     var setup by remember { mutableStateOf(!prefs.contains("manager")) }
     var pin by remember { mutableStateOf("") }
