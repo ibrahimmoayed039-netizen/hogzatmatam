@@ -16,7 +16,8 @@ data class Ticket(
     val status: Status = Status.WAITING,
     val createdAt: Long = System.currentTimeMillis(),
     val calledAt: Long? = null,
-    @ColumnInfo(defaultValue = "") val name: String = ""
+    @ColumnInfo(defaultValue = "") val name: String = "",
+    @ColumnInfo(defaultValue = "") val editCode: String = ""
 )
 
 @Dao
@@ -40,12 +41,13 @@ interface TicketDao {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        val t = Ticket(number = lastNumber(today) + 1, phone = phone, people = people, family = family, name = name)
+        val t = Ticket(number = lastNumber(today) + 1, phone = phone, people = people, family = family, name = name,
+            editCode = (1000..9999).random().toString())
         return t.copy(id = insert(t))
     }
 }
 
-@Database(entities = [Ticket::class], version = 2, exportSchema = false)
+@Database(entities = [Ticket::class], version = 3, exportSchema = false)
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): TicketDao
     companion object {
@@ -55,6 +57,9 @@ abstract class AppDb : RoomDatabase() {
                 .addMigrations(object : Migration(1, 2) {
                     override fun migrate(db: SupportSQLiteDatabase) =
                         db.execSQL("ALTER TABLE Ticket ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+                }, object : Migration(2, 3) {
+                    override fun migrate(db: SupportSQLiteDatabase) =
+                        db.execSQL("ALTER TABLE Ticket ADD COLUMN editCode TEXT NOT NULL DEFAULT ''")
                 }).build().also { db = it }
         }
     }

@@ -58,11 +58,9 @@ class QueueViewModel(app: Application) : AndroidViewModel(app) {
     fun register(phone: String, people: Int, family: Boolean, name: String, done: (Ticket) -> Unit) =
         viewModelScope.launch {
             // التجربة المجانية: بعد TRIAL_LIMIT طلبات لا يُسجَّل شيء قبل التفعيل
-            val app = getApplication<Application>()
-            if (!app.trialOpen()) return@launch
+            if (!LICENSED && USED >= TRIAL_LIMIT) return@launch
             val t = dao.register(phone, people, family, name)
-            app.countRegistration()
-            viewModelScope.launch { app.refreshTrial() } // مزامنة العدّاد مع الخادم دون تأخير الواجهة
+            getApplication<Application>().countRegistration()
             done(t)
         }
     // آخر 10 حالات سابقة للتذاكر، لزر التراجع
@@ -249,7 +247,7 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
             Header(list, logout)
             when (tab) {
                 0 -> Register(vm, list)
-                1 -> Queue(vm, list)
+                1 -> Queue(vm, list, manager)
                 2 -> Display(list, speak)
                 else -> Admin(vm)
             }
@@ -323,13 +321,30 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
     var people by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
-    val blocked = !context.trialOpen()
+    val blocked = !LICENSED && USED >= TRIAL_LIMIT
+    // التذكرة المسجلة للتو، لعرض رمز التعديل وإرساله
+    var registered by remember { mutableStateOf<Ticket?>(null) }
+    registered?.let { t ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("تم التسجيل، رقم الدور ${t.number}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("رمز تعديل العدد", color = Muted)
+                    Text(t.editCode, Modifier.fillMaxWidth(), color = Accent, fontSize = 40.sp,
+                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Btn("إرسال واتساب", Green, Modifier.fillMaxWidth()) { context.sendCode(t, true) }
+                    Btn("إرسال SMS", Teal, Modifier.fillMaxWidth()) { context.sendCode(t, false) }
+                }
+            },
+            confirmButton = { TextButton({ registered = null }) { Text("تم") } })
+    }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
         .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 600.dp).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (blocked) LicensePanel()
         Panel {
-            if (!LICENSED && !blocked) Text("نسخة تجريبية: $USED من ${trialCap()} طلبات", color = Muted)
+            if (!LICENSED && !blocked) Text("نسخة تجريبية: $USED من $TRIAL_LIMIT طلبات", color = Muted)
             OutlinedTextField(name, { name = it.take(30) }, Modifier.fillMaxWidth(),
                 label = { Text("اسم الزبون (اختياري)") }, singleLine = true, shape = Round)
             NumberField(phone, "رقم الهاتف") { phone = it }
@@ -357,6 +372,7 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
                 busy = true
                 vm.register(phone, count, family, name.trim()) {
                     Toast.makeText(context, "تم التسجيل، رقم الدور ${it.number}، قبلك: $ahead", Toast.LENGTH_LONG).show()
+                    registered = it
                     name = ""; phone = ""; people = ""; busy = false
                 }
             }
@@ -365,25 +381,47 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
 }
 
 @Composable
-fun Queue(vm: QueueViewModel, list: List<Ticket>) {
+fun Queue(vm: QueueViewModel, list: List<Ticket>, manager: Boolean) {
     val context = LocalContext.current
     var seats by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf(true) }
-    var query by rememberSaveable { mutableStateOf("") }
     val now by produceState(System.currentTimeMillis()) {
         while (true) { delay(1000); value = System.currentTimeMillis() }
     }
     val free = seats.toIntOrNull()
-    // البحث: بالاسم أو برقم الدور أو بأي جزء من رقم الهاتف، ويشمل العوائل والشباب معاً
-    val q = query.trim()
-    val qd = digits(q)
-    val searching = q.isNotEmpty()
-    val section = if (searching) list.filter { t ->
-        t.name.contains(q, ignoreCase = true) ||
-            (qd.isNotEmpty() && (t.number.toString() == qd || t.phone.contains(qd)))
-    } else list.filter { it.family == family }
+    val section = list.filter { it.family == family }
     val shown = if (free == null) section else
         section.filter { it.status == Status.WAITING && it.people <= free }
+    // تعديل عدد الأفراد: الموظف يحتاج رمز الزبون، والمدير يعدّل بدونه
+    var editing by remember { mutableStateOf<Ticket?>(null) }
+    editing?.let { t ->
+        var code by remember(t.id) { mutableStateOf("") }
+        var count by remember(t.id) { mutableStateOf("") }
+        val needCode = !manager && t.editCode.isNotEmpty()
+        val codeOk = !needCode || code == t.editCode
+        val n = count.toIntOrNull() ?: 0
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("تعديل عدد الدور ${t.number}") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("العدد الحالي: ${t.people}")
+                    if (needCode) {
+                        NumberField(code, "رمز الزبون") { code = it.take(4) }
+                        if (code.length == 4 && !codeOk) Text("الرمز غير صحيح", color = MaterialTheme.colorScheme.error)
+                    }
+                    NumberField(count, "العدد الجديد (1 - 30)") { count = it.take(2) }
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    // النسخة الأحدث من التذكرة حتى لا تضيع حالة تغيّرت أثناء فتح النافذة
+                    list.firstOrNull { it.id == t.id }?.let { vm.update(it.copy(people = n)) }
+                    editing = null
+                }, enabled = codeOk && n in 1..30) { Text("حفظ") }
+            },
+            dismissButton = { TextButton({ editing = null }) { Text("إلغاء") } })
+    }
     LazyVerticalGrid(GridCells.Adaptive(340.dp), contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -399,22 +437,11 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Panel {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
-                    label = { Text("🔍 بحث: اسم أو رقم دور أو جزء من الهاتف") },
-                    singleLine = true, shape = Round,
-                    trailingIcon = {
-                        if (searching) Text("✕", Modifier.clickable { query = "" }.padding(12.dp), fontSize = 18.sp)
-                    })
-                if (searching) Text("النتائج: ${section.size}", color = Muted)
-            }
-        }
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Panel {
                 NumberField(seats, "طاولة فرغت؟ أدخل عدد مقاعدها") { seats = it }
             }
         }
         if (shown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-            Text(if (searching) "لا توجد نتائج مطابقة" else "لا يوجد منتظرون", Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            Text("لا يوجد منتظرون", Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         }
         items(shown, key = { it.id }) { t ->
             // أخضر، ثم برتقالي في آخر دقيقتين، ثم أحمر
@@ -468,6 +495,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                     Btn("📞 اتصال", Color(0xFF1D4ED8), Modifier.weight(1f)) { call { context.dial(t) } }
                     Btn("شاشة", Primary, Modifier.weight(1f)) { call {} }
                 }
+                Btn("✏️ تعديل العدد", Gray, Modifier.fillMaxWidth()) { editing = t }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Btn("✓ دخل", Green, Modifier.weight(1f)) { vm.update(t.copy(status = Status.SEATED)) }
                     Btn("✕ إلغاء", Gray, Modifier.weight(1f)) { vm.update(t.copy(status = Status.CANCELLED)) }
