@@ -1,6 +1,8 @@
 package com.example.queue
 
 import android.content.*
+import android.os.Build
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
 import android.widget.Toast
@@ -59,6 +61,58 @@ private fun verify(id: String, code: String): Boolean = try {
     false
 }
 
+
+// نسخة من الترخيص والعدّاد خارج بيانات التطبيق (مجلد التنزيلات) فتبقى بعد حذف التطبيق وإعادة تثبيته.
+// تعمل على أندرويد 10 فما فوق دون أي صلاحيات، ولا تُقبل إلا إن صلح الكود لرقم هذا الجهاز.
+private const val EXT_NAME = "queue_license"
+private const val EXT_DIR = "Download/QueueApp"
+
+private fun Context.saveExternal() {
+    if (Build.VERSION.SDK_INT < 29) return
+    try {
+        val col = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        var uri: android.net.Uri? = null
+        contentResolver.query(col, arrayOf(MediaStore.Downloads._ID),
+            "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?", arrayOf("$EXT_NAME%"),
+            "${MediaStore.Downloads.DATE_MODIFIED} DESC")?.use {
+            if (it.moveToFirst()) uri = ContentUris.withAppendedId(col, it.getLong(0))
+        }
+        val target = uri ?: contentResolver.insert(col, ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, "$EXT_NAME.txt")
+            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+            put(MediaStore.Downloads.RELATIVE_PATH, EXT_DIR)
+        }) ?: return
+        contentResolver.openOutputStream(target, "wt")?.use {
+            it.write("${licenseCode()}\n$USED".toByteArray())
+        }
+    } catch (e: Exception) {
+    }
+}
+
+private fun Context.restoreExternal() {
+    if (Build.VERSION.SDK_INT < 29) return
+    try {
+        val col = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val ids = mutableListOf<Long>()
+        contentResolver.query(col, arrayOf(MediaStore.Downloads._ID),
+            "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?", arrayOf("$EXT_NAME%"),
+            "${MediaStore.Downloads.DATE_MODIFIED} DESC")?.use { while (it.moveToNext()) ids.add(it.getLong(0)) }
+        for (id in ids) {
+            val text = contentResolver.openInputStream(ContentUris.withAppendedId(col, id))
+                ?.use { String(it.readBytes()) } ?: continue
+            val lines = text.lines()
+            val code = lines.getOrNull(0)?.filterNot { it.isWhitespace() } ?: ""
+            val used = lines.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+            if (used > USED) { USED = used; prefs().edit().putInt("used", used).apply() }
+            if (!LICENSED && code.isNotEmpty() && verify(deviceId(this), code)) {
+                prefs().edit().putString("license", code).apply()
+                LICENSED = true
+            }
+        }
+    } catch (e: Exception) {
+    }
+}
+
 fun Context.loadLicense() {
     // ترحيل من النسخة السابقة التي حفظت الترخيص في ملف الإعدادات
     val old = getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -69,6 +123,9 @@ fun Context.loadLicense() {
     }
     USED = prefs().getInt("used", 0)
     LICENSED = prefs().getString("license", null)?.let { verify(deviceId(this), it) } ?: false
+    // بعد حذف التطبيق: استعد الترخيص والعدّاد من النسخة الخارجية
+    if (!LICENSED || USED == 0) restoreExternal()
+    if (LICENSED || USED > 0) saveExternal()
 }
 
 fun Context.activate(code: String): Boolean {
@@ -76,6 +133,7 @@ fun Context.activate(code: String): Boolean {
     if (!verify(deviceId(this), clean)) return false
     prefs().edit().putString("license", clean).apply()
     LICENSED = true
+    saveExternal()
     return true
 }
 
@@ -89,6 +147,7 @@ fun Context.mergeUsed(n: Int) {
 fun Context.countRegistration() {
     USED++
     prefs().edit().putInt("used", USED).apply()
+    if (!LICENSED) saveExternal()
 }
 
 @Composable

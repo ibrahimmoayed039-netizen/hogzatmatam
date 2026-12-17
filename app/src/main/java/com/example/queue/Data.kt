@@ -41,8 +41,7 @@ interface TicketDao {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        val t = Ticket(number = lastNumber(today) + 1, phone = phone, people = people, family = family, name = name,
-            editCode = (1000..9999).random().toString())
+        val t = Ticket(number = lastNumber(today) + 1, phone = phone, people = people, family = family, name = name)
         return t.copy(id = insert(t))
     }
 }

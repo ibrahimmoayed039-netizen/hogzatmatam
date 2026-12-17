@@ -97,14 +97,20 @@ class MainActivity : ComponentActivity() {
                     enableEdgeToEdge(style, style)
                 }
                 val colors = if (NIGHT) darkColorScheme(primary = Color(0xFF93C5FD), secondaryContainer = Color(0xFF334155), background = Color(0xFF0F172A),
-                    surface = Color(0xFF1E293B)) else lightColorScheme(primary = Primary, secondaryContainer = Color(0xFFDBEAFE), background = Color(0xFFF4F6F8),
-                    surface = Color.White)
+                    surface = Color(0xFF1E293B)) else lightColorScheme(primary = Primary, secondaryContainer = Color(0xFFEDE9FE), background = Color(0xFFEDE4FF),
+                    surface = Color(0xFFF8F3FF))
                 // تكبير الخط فوق إعداد الهاتف نفسه
                 val d = LocalDensity.current
                 CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale * FONT)) {
                     MaterialTheme(colorScheme = colors) {
                         var splash by rememberSaveable { mutableStateOf(true) }
-                        Surface(Modifier.fillMaxSize()) { if (splash) Splash { splash = false } else Gate() }
+                        // خلفية متدرجة نهاراً، وداكنة ثابتة ليلاً
+                        val back = if (NIGHT) listOf(colors.background, colors.background)
+                            else listOf(Color(0xFFE4D7FF), Color(0xFFFCE0EC))
+                        Surface(Modifier.fillMaxSize().background(Brush.verticalGradient(back)),
+                            color = Color.Transparent, contentColor = colors.onBackground) {
+                            if (splash) Splash { splash = false } else Gate()
+                        }
                     }
                 }
             }
@@ -119,13 +125,16 @@ var NIGHT by mutableStateOf(false)
 var FONT by mutableStateOf(1f)
 var RESTAURANT by mutableStateOf("")
 // لون هوية المطعم: يختاره المدير ويحل محل الكحلي في العنوان والأزرار والشاشة الافتتاحية
-val DefaultBrand = Color(0xFF1E3A5F)
+val DefaultBrand = Color(0xFF5B21B6)
 var BRAND by mutableStateOf(DefaultBrand)
-val Primary get() = BRAND
+// الوضع الليلي يبقى كحلياً ما دام المدير لم يختر لوناً آخر
+val Primary get() = if (NIGHT && BRAND == DefaultBrand) Color(0xFF1E3A5F) else BRAND
 val BrandChoices = listOf(
-    Color(0xFF1E3A5F), Color(0xFF1D4ED8), Color(0xFF6D28D9), Color(0xFF9D174D),
+    DefaultBrand, Color(0xFF1E3A5F), Color(0xFF1D4ED8), Color(0xFF9D174D),
     Color(0xFFB91C1C), Color(0xFFC2410C), Color(0xFF92400E), Color(0xFF1F2937))
 private val Teal = Color(0xFF0F766E)
+// طرف التدرج في العنوان والشاشة الافتتاحية: وردي نهاراً
+private val GradientEnd get() = if (NIGHT) Teal else Color(0xFFBE185D)
 private val Green = Color(0xFF15803D)
 val Gray = Color(0xFF475569)
 // ألوان النصوص: أفتح في الوضع الليلي حتى تبقى مقروءة
@@ -147,7 +156,7 @@ fun Splash(done: () -> Unit) {
         done()
     }
     val name = RESTAURANT.trim().ifEmpty { "طابور المطعم" }
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Primary, Teal)))
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Primary, GradientEnd)))
         .clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { done() },
         contentAlignment = Alignment.Center) {
         // صورة الواجهة الكاملة (إن وُجدت) تملأ الشاشة، مع طبقة داكنة خفيفة ليبقى النص مقروءاً
@@ -233,7 +242,8 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
     }
     ExpiryAlert(list)
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 listOf("📝" to "تسجيل", "👥" to "الطابور", "📺" to "العرض", "⚙️" to "المدير").take(if (manager) 4 else 3).forEachIndexed { i, item ->
@@ -247,7 +257,7 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
             Header(list, logout)
             when (tab) {
                 0 -> Register(vm, list)
-                1 -> Queue(vm, list, manager)
+                1 -> Queue(vm, list)
                 2 -> Display(list, speak)
                 else -> Admin(vm)
             }
@@ -272,7 +282,7 @@ fun Header(list: List<Ticket>, logout: () -> Unit) {
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val counts = "بالانتظار: ${list.count { it.status == Status.WAITING }}   •   تم نداؤهم: ${list.count { it.status == Status.CALLED }}"
     val box = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (wide) 4.dp else 12.dp)
-        .shadow(10.dp, Round).clip(Round).background(Brush.horizontalGradient(listOf(Primary, Teal)))
+        .shadow(10.dp, Round).clip(Round).background(Brush.horizontalGradient(listOf(Primary, GradientEnd)))
     if (wide) Row(box.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween) {
         Text(RESTAURANT.ifBlank { "طابور المطعم" }, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -322,23 +332,6 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
     var family by rememberSaveable { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     val blocked = !LICENSED && USED >= TRIAL_LIMIT
-    // التذكرة المسجلة للتو، لعرض رمز التعديل وإرساله
-    var registered by remember { mutableStateOf<Ticket?>(null) }
-    registered?.let { t ->
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text("تم التسجيل، رقم الدور ${t.number}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("رمز تعديل العدد", color = Muted)
-                    Text(t.editCode, Modifier.fillMaxWidth(), color = Accent, fontSize = 40.sp,
-                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                    Btn("إرسال واتساب", Green, Modifier.fillMaxWidth()) { context.sendCode(t, true) }
-                    Btn("إرسال SMS", Teal, Modifier.fillMaxWidth()) { context.sendCode(t, false) }
-                }
-            },
-            confirmButton = { TextButton({ registered = null }) { Text("تم") } })
-    }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
         .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 600.dp).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -372,7 +365,6 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
                 busy = true
                 vm.register(phone, count, family, name.trim()) {
                     Toast.makeText(context, "تم التسجيل، رقم الدور ${it.number}، قبلك: $ahead", Toast.LENGTH_LONG).show()
-                    registered = it
                     name = ""; phone = ""; people = ""; busy = false
                 }
             }
@@ -381,7 +373,7 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
 }
 
 @Composable
-fun Queue(vm: QueueViewModel, list: List<Ticket>, manager: Boolean) {
+fun Queue(vm: QueueViewModel, list: List<Ticket>) {
     val context = LocalContext.current
     var seats by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf(true) }
@@ -392,13 +384,10 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>, manager: Boolean) {
     val section = list.filter { it.family == family }
     val shown = if (free == null) section else
         section.filter { it.status == Status.WAITING && it.people <= free }
-    // تعديل عدد الأفراد: الموظف يحتاج رمز الزبون، والمدير يعدّل بدونه
+    // تعديل عدد الأفراد مباشرة دون رمز
     var editing by remember { mutableStateOf<Ticket?>(null) }
     editing?.let { t ->
-        var code by remember(t.id) { mutableStateOf("") }
         var count by remember(t.id) { mutableStateOf("") }
-        val needCode = !manager && t.editCode.isNotEmpty()
-        val codeOk = !needCode || code == t.editCode
         val n = count.toIntOrNull() ?: 0
         AlertDialog(
             onDismissRequest = { editing = null },
@@ -406,10 +395,6 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>, manager: Boolean) {
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("العدد الحالي: ${t.people}")
-                    if (needCode) {
-                        NumberField(code, "رمز الزبون") { code = it.take(4) }
-                        if (code.length == 4 && !codeOk) Text("الرمز غير صحيح", color = MaterialTheme.colorScheme.error)
-                    }
                     NumberField(count, "العدد الجديد (1 - 30)") { count = it.take(2) }
                 }
             },
@@ -418,7 +403,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>, manager: Boolean) {
                     // النسخة الأحدث من التذكرة حتى لا تضيع حالة تغيّرت أثناء فتح النافذة
                     list.firstOrNull { it.id == t.id }?.let { vm.update(it.copy(people = n)) }
                     editing = null
-                }, enabled = codeOk && n in 1..30) { Text("حفظ") }
+                }, enabled = n in 1..30) { Text("حفظ") }
             },
             dismissButton = { TextButton({ editing = null }) { Text("إلغاء") } })
     }

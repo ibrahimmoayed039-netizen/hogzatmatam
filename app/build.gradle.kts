@@ -7,9 +7,9 @@ plugins {
 android {
     namespace = "com.example.queue"
     compileSdk = 36
-    // رقم الإصدار يزيد تلقائياً مع كل بناء في GitHub، فيُثبَّت فوق القديم دون مسح
+    // رقم الإصدار = دقائق منذ 1970، فيزيد دائماً ولا يتراجع حتى لو أُعيد إنشاء المستودع (يمنع رفض التحديث الذي يضطر لحذف التطبيق)
     val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
-    defaultConfig { applicationId = "com.example.queue"; minSdk = 24; targetSdk = 36; versionCode = 100 + build; versionName = "1.1.$build" }
+    defaultConfig { applicationId = "com.example.queue"; minSdk = 24; targetSdk = 36; versionCode = (System.currentTimeMillis() / 60000).toInt(); versionName = "1.1.$build" }
     // مفتاح توقيع ثابت: بدونه يولّد كل بناء مفتاحاً جديداً فيرفض أندرويد التحديث فوق النسخة القديمة
     signingConfigs {
         create("fixed") {
