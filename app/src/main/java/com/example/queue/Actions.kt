@@ -13,12 +13,23 @@ var QUICK_COUNTS = "1 2 4 6"
 fun parseCounts(s: String) = s.map { it.digitToIntOrNull()?.toString() ?: " " }.joinToString("")
     .split(" ").mapNotNull { it.toIntOrNull() }.filter { it in 1..30 }.distinct().sorted().take(12)
 
-// رسالة ترحيب باسم المطعم (تُحذف جملة الترحيب إن لم يُدخل المدير اسماً)
-private fun message(t: Ticket): String {
-    val name = RESTAURANT.trim()
-    val welcome = if (name.isEmpty()) "أهلاً بك 🌹" else "أهلاً بك في $name 🌹"
-    return "$welcome\nمكانك جاهز! رقم دورك ${t.number}. يرجى الحضور خلال $GRACE_MINUTES دقائق.\nنتشرف بخدمتك."
+// نص الرسالة الافتراضي. المتغيرات: {المطعم} {الرقم} {المهلة} {الاسم}
+const val DEFAULT_RESTAURANT = "مطعم خطّار"
+const val DEFAULT_MSG = "نورتونا وشرفتمونا في {المطعم}، نتمنى لكم وقتاً ممتعاً وتجربة تليق بكم.\nمكانكم جاهز! رقم دوركم {الرقم}، يرجى الحضور خلال {المهلة} دقائق.\nنعتذر عن دقائق الانتظار ونقدّر صبركم، فحرصنا دائماً أن نقدّم لكم أطباقنا بأفضل جودة. شكراً لثقتكم بنا، وبالعافية مقدماً."
+
+// نص الرسالة الذي يعدّله المدير (فارغ = الافتراضي)
+var MSG_TEMPLATE = DEFAULT_MSG
+
+// يبني الرسالة من النص المحفوظ. إن كان اسم المطعم فارغاً تُحذف عبارة "في {المطعم}" أو "{المطعم}"
+fun buildMessage(template: String, restaurant: String, number: Int, name: String): String {
+    val t = template.ifBlank { DEFAULT_MSG }
+    val r = restaurant.trim()
+    val withName = if (r.isEmpty()) t.replace(" في {المطعم}", "").replace("{المطعم}", "") else t.replace("{المطعم}", r)
+    return withName.replace("{الرقم}", "$number").replace("{المهلة}", "$GRACE_MINUTES")
+        .replace("{الاسم}", name.trim())
 }
+
+private fun message(t: Ticket) = buildMessage(MSG_TEMPLATE, RESTAURANT, t.number, t.name)
 
 fun intl(phone: String) = when {
     phone.startsWith("00") -> phone.drop(2)

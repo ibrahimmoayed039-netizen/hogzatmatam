@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.rememberScrollState
@@ -43,7 +44,8 @@ fun Gate() {
         context.prefs().also {
             GRACE_MINUTES = it.getInt("grace", 5)
             QUICK_COUNTS = it.getString("quick", "1 2 4 6")!!
-            RESTAURANT = it.getString("restaurant", "")!!
+            RESTAURANT = it.getString("restaurant", DEFAULT_RESTAURANT)!!
+            MSG_TEMPLATE = it.getString("msg", DEFAULT_MSG)!!
         }
     }
     var role by rememberSaveable { mutableIntStateOf(0) }
@@ -88,6 +90,7 @@ fun Admin(vm: QueueViewModel) {
     var grace by remember { mutableStateOf("$GRACE_MINUTES") }
     var restaurant by remember { mutableStateOf(RESTAURANT) }
     var quick by remember { mutableStateOf(QUICK_COUNTS) }
+    var msg by remember { mutableStateOf(MSG_TEMPLATE) }
     val pickLogo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) context.toast(if (context.saveLogo(uri)) "تم حفظ الشعار" else "تعذر قراءة الصورة")
     }
@@ -105,7 +108,7 @@ fun Admin(vm: QueueViewModel) {
             Text("دخلوا: ${today.count { it.status == Status.SEATED }}  •  ألغوا أو لم يحضروا: ${today.count { it.status == Status.CANCELLED }}")
         }
         LicensePanel()
-        BackupPanel { grace = "$GRACE_MINUTES"; quick = QUICK_COUNTS; restaurant = RESTAURANT }
+        BackupPanel { grace = "$GRACE_MINUTES"; quick = QUICK_COUNTS; restaurant = RESTAURANT; msg = MSG_TEMPLATE }
         Panel {
             Text("لون هوية المطعم (العنوان والأزرار والشاشة الافتتاحية)")
             BrandChoices.chunked(4).forEach { row ->
@@ -149,6 +152,27 @@ fun Admin(vm: QueueViewModel) {
                     quick = QUICK_COUNTS
                     context.prefs().edit().putString("quick", QUICK_COUNTS).apply()
                     context.toast("تم الحفظ")
+                }
+            }
+        }
+        Panel {
+            Text("نص الرسالة المرسلة (واتساب وSMS)")
+            Text("المتغيرات: {المطعم} {الرقم} {المهلة} {الاسم}", fontSize = 12.sp)
+            OutlinedTextField(msg, { msg = it.take(500) }, Modifier.fillMaxWidth(), minLines = 4)
+            Text("معاينة:", fontWeight = FontWeight.Bold)
+            Text(buildMessage(msg, restaurant, 12, "أحمد"))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Btn("حفظ الرسالة", Primary, Modifier.weight(1f)) {
+                    if (!msg.contains("{الرقم}")) context.toast("يجب أن يحتوي النص على {الرقم}")
+                    else {
+                        MSG_TEMPLATE = msg.trim()
+                        context.prefs().edit().putString("msg", MSG_TEMPLATE).apply()
+                        context.toast("تم الحفظ")
+                    }
+                }
+                Btn("استرجاع الافتراضي", Gray, Modifier.weight(1f)) {
+                    msg = DEFAULT_MSG; MSG_TEMPLATE = DEFAULT_MSG
+                    context.prefs().edit().putString("msg", DEFAULT_MSG).apply()
                 }
             }
         }

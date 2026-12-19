@@ -84,7 +84,8 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         NIGHT = prefs.getBoolean("night", false)
         FONT = prefs.getFloat("font", 1f)
-        RESTAURANT = prefs.getString("restaurant", "") ?: ""
+        RESTAURANT = prefs.getString("restaurant", DEFAULT_RESTAURANT) ?: DEFAULT_RESTAURANT
+        MSG_TEMPLATE = prefs.getString("msg", DEFAULT_MSG) ?: DEFAULT_MSG
         loadLogo()
         loadLicense()
         BRAND = Color(prefs.getInt("brand", DefaultBrand.toArgb()))
@@ -123,7 +124,7 @@ private fun digits(s: String) = s.mapNotNull { it.digitToIntOrNull() }.joinToStr
 
 var NIGHT by mutableStateOf(false)
 var FONT by mutableStateOf(1f)
-var RESTAURANT by mutableStateOf("")
+var RESTAURANT by mutableStateOf(DEFAULT_RESTAURANT)
 // لون هوية المطعم: يختاره المدير ويحل محل الكحلي في العنوان والأزرار والشاشة الافتتاحية
 val DefaultBrand = Color(0xFF5B21B6)
 var BRAND by mutableStateOf(DefaultBrand)
