@@ -228,7 +228,8 @@ fun Btn(text: String, color: Color, modifier: Modifier = Modifier, enabled: Bool
             .background(Brush.verticalGradient(listOf(c.copy(alpha = .92f), c)))
             .clickable(enabled = enabled, onClick = onClick).padding(vertical = 12.dp),
             contentAlignment = Alignment.Center) {
-            Text(text, color = Color.White, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Text(text, color = Color.White, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
 }
@@ -262,8 +263,13 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 listOf("📝" to "تسجيل", "👥" to "الطابور", "🗓" to "الحجوزات", "📺" to "العرض", "⚙️" to "المدير").take(if (manager) 5 else 4).forEachIndexed { i, item ->
-                    NavigationBarItem(tab == i, { tab = i }, icon = { Text(item.first, fontSize = 22.sp) },
-                        label = { Text(if (i == 2 && reserved.isNotEmpty()) "${item.second} (${reserved.size})" else item.second) })
+                    NavigationBarItem(tab == i, { tab = i }, icon = {
+                            // عدد الحجوزات شارة فوق الأيقونة حتى لا يلتف اسم التبويب
+                            if (i == 2 && reserved.isNotEmpty())
+                                BadgedBox(badge = { Badge { Text("${reserved.size}") } }) { Text(item.first, fontSize = 22.sp) }
+                            else Text(item.first, fontSize = 22.sp)
+                        },
+                        label = { Text(item.second, maxLines = 1) })
                 }
             }
         }
@@ -509,7 +515,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Btn("واتساب", Green, Modifier.weight(1f)) { call { context.whatsapp(t) } }
                     Btn("SMS", Teal, Modifier.weight(1f)) { call { context.sms(t) } }
-                    Btn("📞 اتصال", Color(0xFF1D4ED8), Modifier.weight(1f)) { call { context.dial(t) } }
+                    Btn("اتصال", Color(0xFF1D4ED8), Modifier.weight(1f)) { call { context.dial(t) } }
                     Btn("شاشة", Primary, Modifier.weight(1f)) { call {} }
                 }
                 Btn("✏️ تعديل العدد", Gray, Modifier.fillMaxWidth()) { editing = t }
@@ -572,7 +578,7 @@ fun Reservations(vm: QueueViewModel, list: List<Ticket>) {
                 Text("${t.people} أفراد • ${if (t.family) "عائلة" else "شباب"}", fontWeight = FontWeight.Bold)
                 Text(t.phone, color = Muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Btn("📞 اتصال", Color(0xFF1D4ED8), Modifier.weight(1f)) { context.dial(t) }
+                    Btn("اتصال", Color(0xFF1D4ED8), Modifier.weight(1f)) { context.dial(t) }
                     Btn("▶ تفعيل الآن", Green, Modifier.weight(1f)) { vm.activateNow(t) }
                 }
                 Btn("✕ إلغاء الحجز", Gray, Modifier.fillMaxWidth()) { vm.update(t.copy(status = Status.CANCELLED)) }
