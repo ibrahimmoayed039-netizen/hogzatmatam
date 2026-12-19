@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 class QueueViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = AppDb.get(app).dao()
     val tickets = dao.active()
+    val reserved = dao.reserved()
     fun since(time: Long) = dao.since(time)
     fun register(phone: String, people: Int, family: Boolean, name: String, done: (Ticket) -> Unit) =
         viewModelScope.launch {
@@ -63,6 +64,16 @@ class QueueViewModel(app: Application) : AndroidViewModel(app) {
             getApplication<Application>().countRegistration()
             done(t)
         }
+    fun reserve(phone: String, people: Int, family: Boolean, name: String, at: Long, done: (Ticket) -> Unit) =
+        viewModelScope.launch {
+            if (!LICENSED && USED >= TRIAL_LIMIT) return@launch
+            val t = dao.reserve(phone, people, family, name, at)
+            getApplication<Application>().countRegistration()
+            done(t)
+        }
+    // يفعّل الحجوزات التي حان وقتها، أو حجزاً بعينه فوراً
+    fun activateDue() = viewModelScope.launch { dao.activateDue(System.currentTimeMillis()) }
+    fun activateNow(t: Ticket) = viewModelScope.launch { dao.activate(t.id) }
     // آخر 10 حالات سابقة للتذاكر، لزر التراجع
     private val history = mutableStateListOf<Ticket>()
     val canUndo get() = history.isNotEmpty()
@@ -234,6 +245,9 @@ fun Panel(color: Color = MaterialTheme.colorScheme.surface, content: @Composable
 fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) {
     val flow = remember { vm.tickets }
     val list by flow.collectAsStateWithLifecycle(emptyList())
+    val reserved by remember { vm.reserved }.collectAsStateWithLifecycle(emptyList())
+    // عند حلول وقت الحجز يدخل الطابور أولاً (يعمل والتطبيق مفتوح)
+    LaunchedEffect(Unit) { while (true) { vm.activateDue(); delay(5000) } }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // النطق من أي تبويب عند نداء زبون جديد
     val speak = rememberSpeaker()
@@ -247,9 +261,9 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
         contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                listOf("📝" to "تسجيل", "👥" to "الطابور", "📺" to "العرض", "⚙️" to "المدير").take(if (manager) 4 else 3).forEachIndexed { i, item ->
+                listOf("📝" to "تسجيل", "👥" to "الطابور", "🗓" to "الحجوزات", "📺" to "العرض", "⚙️" to "المدير").take(if (manager) 5 else 4).forEachIndexed { i, item ->
                     NavigationBarItem(tab == i, { tab = i }, icon = { Text(item.first, fontSize = 22.sp) },
-                        label = { Text(item.second) })
+                        label = { Text(if (i == 2 && reserved.isNotEmpty()) "${item.second} (${reserved.size})" else item.second) })
                 }
             }
         }
@@ -259,7 +273,8 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
             when (tab) {
                 0 -> Register(vm, list)
                 1 -> Queue(vm, list)
-                2 -> Display(list, speak)
+                2 -> Reservations(vm, reserved)
+                3 -> Display(list, speak)
                 else -> Admin(vm)
             }
         }
@@ -332,6 +347,8 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
     var people by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
+    var reserve by rememberSaveable { mutableStateOf(false) }
+    var at by rememberSaveable { mutableStateOf(0L) }
     val blocked = !LICENSED && USED >= TRIAL_LIMIT
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
         .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 600.dp).padding(12.dp),
@@ -351,6 +368,15 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
                 }
             }
             TypeChips(family) { family = it }
+            // حجز بوقت محدد: يدخل الطابور أولاً عند حلول وقته
+            Btn(if (reserve) "🗓 حجز بوقت محدد ✓" else "🗓 حجز بوقت محدد", if (reserve) Green else Gray, Modifier.fillMaxWidth()) {
+                reserve = !reserve; if (!reserve) at = 0L
+            }
+            if (reserve) {
+                Btn(if (at > 0) "🕒 ${reservedText(at)}" else "🕒 اختر وقت الحجز", Primary, Modifier.fillMaxWidth()) {
+                    pickTime(context) { at = it }
+                }
+            }
             val count = people.toIntOrNull() ?: 0
             val existing = list.firstOrNull { intl(it.phone) == intl(phone) }
             if (existing != null) Text(
@@ -359,12 +385,16 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
             // المنتظرون في نفس القسم ويحتاجون نفس حجم الطاولة
             val ahead = list.count { it.status == Status.WAITING && it.family == family &&
                 tableSize(it.people) == tableSize(count) }
-            if (count in 1..30) Text("⏳ قبلك: $ahead", Modifier.fillMaxWidth(),
+            if (!reserve && count in 1..30) Text("⏳ قبلك: $ahead", Modifier.fillMaxWidth(),
                 color = Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            Btn("✓ تسجيل", Teal, Modifier.fillMaxWidth(),
-                !busy && !blocked && existing == null && phone.length >= 8 && count in 1..30) {
+            Btn(if (reserve) "✓ حجز" else "✓ تسجيل", Teal, Modifier.fillMaxWidth(),
+                !busy && !blocked && existing == null && phone.length >= 8 && count in 1..30 &&
+                    (!reserve || at > System.currentTimeMillis())) {
                 busy = true
-                vm.register(phone, count, family, name.trim()) {
+                if (reserve) vm.reserve(phone, count, family, name.trim(), at) {
+                    Toast.makeText(context, "تم الحجز: ${reservedText(at)}", Toast.LENGTH_LONG).show()
+                    name = ""; phone = ""; people = ""; busy = false; at = 0L; reserve = false
+                } else vm.register(phone, count, family, name.trim()) {
                     Toast.makeText(context, "تم التسجيل، رقم الدور ${it.number}، قبلك: $ahead", Toast.LENGTH_LONG).show()
                     name = ""; phone = ""; people = ""; busy = false
                 }
@@ -449,6 +479,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                         if (t.name.isNotEmpty()) Text(t.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         Text("${t.people} أفراد • ${if (t.family) "عائلة" else "شباب"}", fontWeight = FontWeight.Bold)
                         Text(t.phone, color = Muted)
+                        if (t.reservedFor > 0) Text("🗓 حجز ${reservedText(t.reservedFor)}", color = Accent, fontWeight = FontWeight.Bold)
                         Text("🕒 سُجّل ${clock(t.createdAt)} • ${waited(now - t.createdAt)}", color = Muted)
                         t.calledAt?.let {
                             val left = (it + GRACE_MINUTES * 60_000 - now) / 1000
@@ -470,7 +501,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                         }
                         // يعود للانتظار في آخر الطابور بنفس رقمه
                         Btn("⏬ تأخير الدور", Gray, Modifier.weight(1f)) {
-                            vm.update(t.copy(status = Status.WAITING, calledAt = null,
+                            vm.update(t.copy(status = Status.WAITING, calledAt = null, reservedFor = 0,
                                 createdAt = System.currentTimeMillis()))
                         }
                     }
@@ -486,6 +517,65 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                     Btn("✓ دخل", Green, Modifier.weight(1f)) { vm.update(t.copy(status = Status.SEATED)) }
                     Btn("✕ إلغاء", Gray, Modifier.weight(1f)) { vm.update(t.copy(status = Status.CANCELLED)) }
                 }
+            }
+        }
+    }
+}
+
+// وقت الحجز: 7:45 م، مع "غداً" أو التاريخ إن لم يكن اليوم
+private fun reservedText(ms: Long): String {
+    val c = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+    val today = java.util.Calendar.getInstance()
+    val tomorrow = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, 1) }
+    fun same(a: java.util.Calendar, b: java.util.Calendar) =
+        a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR) &&
+            a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR)
+    val day = when {
+        same(c, today) -> ""
+        same(c, tomorrow) -> " (غداً)"
+        else -> " (%d/%d)".format(Locale.US, c.get(java.util.Calendar.DAY_OF_MONTH), c.get(java.util.Calendar.MONTH) + 1)
+    }
+    return clock(ms) + day
+}
+
+// ساعة الحجز؛ إن كان الوقت قد مضى اليوم يُحسب لغدٍ
+private fun pickTime(context: android.content.Context, onPick: (Long) -> Unit) {
+    val now = java.util.Calendar.getInstance()
+    android.app.TimePickerDialog(context, { _, h, m ->
+        val t = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, h); set(java.util.Calendar.MINUTE, m)
+            set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }
+        if (t.timeInMillis <= System.currentTimeMillis()) t.add(java.util.Calendar.DAY_OF_YEAR, 1)
+        onPick(t.timeInMillis)
+    }, now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE), false).show()
+}
+
+// خانة الحجوزات: الحجوزات القادمة مرتبة بالوقت
+@Composable
+fun Reservations(vm: QueueViewModel, list: List<Ticket>) {
+    val context = LocalContext.current
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) { delay(1000); value = System.currentTimeMillis() }
+    }
+    LazyVerticalGrid(GridCells.Adaptive(340.dp), contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (list.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+            Text("لا توجد حجوزات", Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        }
+        items(list, key = { it.id }) { t ->
+            Panel {
+                Text("🗓 ${reservedText(t.reservedFor)}", color = Accent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                val left = ((t.reservedFor - now) / 60_000).toInt().coerceAtLeast(0)
+                Text(if (left < 60) "بعد $left د" else "بعد ${left / 60} س ${left % 60} د", color = Muted)
+                if (t.name.isNotEmpty()) Text(t.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("${t.people} أفراد • ${if (t.family) "عائلة" else "شباب"}", fontWeight = FontWeight.Bold)
+                Text(t.phone, color = Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn("📞 اتصال", Color(0xFF1D4ED8), Modifier.weight(1f)) { context.dial(t) }
+                    Btn("▶ تفعيل الآن", Green, Modifier.weight(1f)) { vm.activateNow(t) }
+                }
+                Btn("✕ إلغاء الحجز", Gray, Modifier.fillMaxWidth()) { vm.update(t.copy(status = Status.CANCELLED)) }
             }
         }
     }

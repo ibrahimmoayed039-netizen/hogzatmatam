@@ -24,7 +24,7 @@ private suspend fun export(c: Context, uri: Uri) {
     AppDb.get(c).dao().all().forEach {
         list.put(JSONObject().put("id", it.id).put("number", it.number).put("phone", it.phone)
             .put("people", it.people).put("family", it.family).put("status", it.status.name)
-            .put("createdAt", it.createdAt).put("calledAt", it.calledAt ?: 0L).put("name", it.name).put("editCode", it.editCode))
+            .put("createdAt", it.createdAt).put("calledAt", it.calledAt ?: 0L).put("name", it.name).put("editCode", it.editCode).put("reservedFor", it.reservedFor))
     }
     val root = JSONObject().put("grace", GRACE_MINUTES).put("tickets", list).put("quick", QUICK_COUNTS).put("restaurant", RESTAURANT).put("msg", MSG_TEMPLATE)
         .put("license", c.licenseCode()).put("used", USED)
@@ -39,7 +39,7 @@ private suspend fun restore(c: Context, uri: Uri) {
         val o = a.getJSONObject(i)
         Ticket(o.getLong("id"), o.getInt("number"), o.getString("phone"), o.getInt("people"),
             o.getBoolean("family"), Status.valueOf(o.getString("status")), o.getLong("createdAt"),
-            o.getLong("calledAt").takeIf { it > 0 }, o.optString("name"), o.optString("editCode"))
+            o.getLong("calledAt").takeIf { it > 0 }, o.optString("name"), o.optString("editCode"), o.optLong("reservedFor", 0))
     }
     val grace = root.getInt("grace")
     val quick = root.optString("quick", QUICK_COUNTS)
