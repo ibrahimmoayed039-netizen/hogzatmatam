@@ -257,12 +257,21 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
         if (latest != null && System.currentTimeMillis() - (latest.calledAt ?: 0) < 10_000) speak(latest)
     }
     ExpiryAlert(list)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { Hall.load(ctx); if (!ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).getBoolean("floorMode", false)) Hall.start(ctx) }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            (ctx as? android.app.Activity)?.requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+        val service = android.content.Intent(ctx, AlertService::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(service) else ctx.startService(service)
+    }
+    TableAlert(vm, list)
     Scaffold(
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                listOf("📝" to "تسجيل", "👥" to "الطابور", "🗓" to "الحجوزات", "📺" to "العرض", "⚙️" to "المدير").take(if (manager) 5 else 4).forEachIndexed { i, item ->
+                listOf("📝" to "تسجيل", "👥" to "الطابور", "🗓" to "الحجوزات", "📺" to "العرض", "🍽" to "الطاولات", "⚙️" to "المدير").take(if (manager) 6 else 5).forEachIndexed { i, item ->
                     NavigationBarItem(tab == i, { tab = i }, icon = {
                             // عدد الحجوزات شارة فوق الأيقونة حتى لا يلتف اسم التبويب
                             if (i == 2 && reserved.isNotEmpty())
@@ -281,6 +290,7 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
                 1 -> Queue(vm, list)
                 2 -> Reservations(vm, reserved)
                 3 -> Display(list, speak)
+                4 -> Tables(manager)
                 else -> Admin(vm)
             }
         }
@@ -391,6 +401,10 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
             // المنتظرون في نفس القسم ويحتاجون نفس حجم الطاولة
             val ahead = list.count { it.status == Status.WAITING && it.family == family &&
                 tableSize(it.people) == tableSize(count) }
+            if (!reserve && count in 1..30) Hall.estimate(list.filter { it.status == Status.WAITING }.map { it.people to it.family }, count, family)?.let {
+                Text(if (it == 0) "🍽 توجد طاولة الآن" else "🕒 الانتظار المتوقع: نحو $it دقيقة",
+                    Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            }
             if (!reserve && count in 1..30) Text("⏳ قبلك: $ahead", Modifier.fillMaxWidth(),
                 color = Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             Btn(if (reserve) "✓ حجز" else "✓ تسجيل", Teal, Modifier.fillMaxWidth(),
@@ -520,7 +534,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                 }
                 Btn("✏️ تعديل العدد", Gray, Modifier.fillMaxWidth()) { editing = t }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Btn("✓ دخل", Green, Modifier.weight(1f)) { vm.update(t.copy(status = Status.SEATED)) }
+                    Btn("✓ دخل", Green, Modifier.weight(1f)) { if (Hall.config.isEmpty()) vm.update(t.copy(status = Status.SEATED)) else Hall.seating = t }
                     Btn("✕ إلغاء", Gray, Modifier.weight(1f)) { vm.update(t.copy(status = Status.CANCELLED)) }
                 }
             }
