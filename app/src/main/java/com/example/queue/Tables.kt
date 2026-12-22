@@ -494,6 +494,11 @@ fun Tables(manager: Boolean) {
         )
     }
 
+    val visible = parse(config).flatMapIndexed { f, l -> if (mine(f + 1)) l.indices.map { "${f + 1}-${it + 1}" } else emptyList() }
+    val busyCount = visible.count { it in busy && it !in coming }
+    val comingCount = visible.count { it in coming }
+    val prepCount = visible.count { it in prep && it !in coming }
+
     Column(Modifier.fillMaxSize()) {
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
