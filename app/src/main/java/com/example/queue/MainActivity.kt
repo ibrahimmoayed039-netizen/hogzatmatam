@@ -222,25 +222,26 @@ private fun waited(ms: Long): String {
 
 // زر مجسم: طبقة داكنة أسفل الوجه مع ظل
 @Composable
-fun Btn(text: String, color: Color, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+fun Btn(text: String, color: Color, modifier: Modifier = Modifier, enabled: Boolean = true, small: Boolean = false, onClick: () -> Unit) {
     val c = if (enabled) color else Color.LightGray
     Box(modifier.shadow(2.dp, Round).clip(Round).background(shade(c)).padding(bottom = 2.dp)) {
         Box(Modifier.fillMaxWidth().clip(Round)
             .background(Brush.verticalGradient(listOf(c.copy(alpha = .92f), c)))
-            .clickable(enabled = enabled, onClick = onClick).padding(vertical = 12.dp),
+            .clickable(enabled = enabled, onClick = onClick).padding(vertical = if (small) 7.dp else 12.dp),
             contentAlignment = Alignment.Center) {
             Text(text, color = Color.White, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
-                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                fontSize = if (small) 13.sp else androidx.compose.ui.unit.TextUnit.Unspecified)
         }
     }
 }
 
 @Composable
-fun Panel(color: Color = MaterialTheme.colorScheme.surface, content: @Composable ColumnScope.() -> Unit) =
+fun Panel(color: Color = MaterialTheme.colorScheme.surface, small: Boolean = false, content: @Composable ColumnScope.() -> Unit) =
     ElevatedCard(Modifier.fillMaxWidth(), shape = Round,
         elevation = CardDefaults.elevatedCardElevation(8.dp),
         colors = CardDefaults.elevatedCardColors(containerColor = color)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        Column(Modifier.padding(if (small) 10.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(if (small) 6.dp else 12.dp), content = content)
     }
 
 @Composable
@@ -501,19 +502,19 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                 remaining <= 120_000 -> Color(if (NIGHT) 0xFF7C2D12 else 0xFFFED7AA)
                 else -> Color(if (NIGHT) 0xFF14532D else 0xFFBBF7D0)
             }
-            Panel(cardColor) {
+            Panel(cardColor, small = true) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(60.dp).shadow(6.dp, CircleShape).clip(CircleShape)
+                    Box(Modifier.size(44.dp).shadow(6.dp, CircleShape).clip(CircleShape)
                         .background(if (t.status == Status.CALLED) Green else Primary),
                         contentAlignment = Alignment.Center) {
-                        Text("${t.number}", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text("${t.number}", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     }
                     Column {
-                        if (t.name.isNotEmpty()) Text(t.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        if (t.name.isNotEmpty()) Text(t.name, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text("${t.people} أفراد • ${if (t.family) "عائلة" else "شباب"}", fontWeight = FontWeight.Bold)
-                        Text(t.phone, color = Muted)
+                        Text(t.phone, color = Muted, fontSize = 13.sp)
                         if (t.reservedFor > 0) Text("🗓 حجز ${reservedText(t.reservedFor)}", color = Accent, fontWeight = FontWeight.Bold)
-                        Text("🕒 سُجّل ${clock(t.createdAt)} • ${waited(now - t.createdAt)}", color = Muted)
+                        Text("🕒 سُجّل ${clock(t.createdAt)} • ${waited(now - t.createdAt)}", color = Muted, fontSize = 12.sp)
                         t.calledAt?.let {
                             val left = (it + GRACE_MINUTES * 60_000 - now) / 1000
                             Text(if (left > 0) "⏱ %d:%02d".format(left / 60, left % 60) else "انتهت المهلة", color = Accent)
@@ -523,10 +524,10 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                 // وقت الانتظار المتوقع، مقرّباً لأعلى خمس دقائق، وإرساله لا يغيّر حالة الدور
                 if (t.status == Status.WAITING) waitFor(list, reserved, t.id, t.people, t.family)?.let {
                     val minutes = (it + 4) / 5 * 5
-                    Text(if (minutes == 0) "⏳ طاولته متاحة الآن" else "⏳ الانتظار المتوقع: نحو $minutes دقيقة", fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Btn("📩 الوقت بالواتساب", Green, Modifier.weight(1f)) { context.sendWait(t, minutes, true) }
-                        Btn("📩 الوقت SMS", Teal, Modifier.weight(1f)) { context.sendWait(t, minutes, false) }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(if (minutes == 0) "⏳ متاحة الآن" else "⏳ نحو $minutes د", Modifier.weight(1.2f), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Btn("📩 واتساب", Green, Modifier.weight(1f), small = true) { context.sendWait(t, minutes, true) }
+                        Btn("📩 SMS", Teal, Modifier.weight(1f), small = true) { context.sendWait(t, minutes, false) }
                     }
                 }
                 fun call(send: () -> Unit) {
@@ -538,26 +539,26 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                 val called = t.calledAt
                 if (called != null && now >= called + GRACE_MINUTES * 60_000) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Btn("🔁 إعادة النداء", Teal, Modifier.weight(1f)) {
+                        Btn("🔁 إعادة النداء", Teal, Modifier.weight(1f), small = true) {
                             vm.update(t.copy(calledAt = System.currentTimeMillis()))
                         }
                         // يعود للانتظار في آخر الطابور بنفس رقمه
-                        Btn("⏬ تأخير الدور", Gray, Modifier.weight(1f)) {
+                        Btn("⏬ تأخير الدور", Gray, Modifier.weight(1f), small = true) {
                             vm.update(t.copy(status = Status.WAITING, calledAt = null, reservedFor = 0,
                                 createdAt = System.currentTimeMillis()))
                         }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Btn("واتساب", Green, Modifier.weight(1f)) { call { context.whatsapp(t) } }
-                    Btn("SMS", Teal, Modifier.weight(1f)) { call { context.sms(t) } }
-                    Btn("اتصال", Color(0xFF1D4ED8), Modifier.weight(1f)) { call { context.dial(t) } }
-                    Btn("شاشة", Primary, Modifier.weight(1f)) { call {} }
+                    Btn("واتساب", Green, Modifier.weight(1f), small = true) { call { context.whatsapp(t) } }
+                    Btn("SMS", Teal, Modifier.weight(1f), small = true) { call { context.sms(t) } }
+                    Btn("اتصال", Color(0xFF1D4ED8), Modifier.weight(1f), small = true) { call { context.dial(t) } }
+                    Btn("شاشة", Primary, Modifier.weight(1f), small = true) { call {} }
                 }
-                Btn("✏️ تعديل العدد", Gray, Modifier.fillMaxWidth()) { editing = t }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Btn("✓ دخل", Green, Modifier.weight(1f)) { if (Hall.config.isEmpty()) vm.update(t.copy(status = Status.SEATED)) else Hall.seating = t }
-                    Btn("✕ إلغاء", Gray, Modifier.weight(1f)) { vm.update(t.copy(status = Status.CANCELLED)) }
+                    Btn("✏️ العدد", Gray, Modifier.weight(1f), small = true) { editing = t }
+                    Btn("✓ دخل", Green, Modifier.weight(1f), small = true) { if (Hall.config.isEmpty()) vm.update(t.copy(status = Status.SEATED)) else Hall.seating = t }
+                    Btn("✕ إلغاء", Gray, Modifier.weight(1f), small = true) { vm.update(t.copy(status = Status.CANCELLED)) }
                 }
             }
         }
