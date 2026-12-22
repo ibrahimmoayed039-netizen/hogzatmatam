@@ -65,6 +65,23 @@ object Hall {
     var config by mutableStateOf("")
     var map by mutableStateOf("") // "طابق-عنصر=خانة"، العنصر رقم طاولة أو D مدخل أو W شباك
     var busy by mutableStateOf(setOf<String>())
+    var prep by mutableStateOf(setOf<String>()) // أُفرغت ويتم تحضيرها
+    private fun setPrep(c: Context, new: Set<String>) { prep = new; c.hallPrefs().edit().putStringSet("prep", new).apply() }
+    fun ready(c: Context, key: String) = setPrep(c, prep - key)
+    var booked by mutableStateOf(mapOf<Long, Pair<String, Long>>()) // رقم الحجز -> (طاولة، وقت)
+    private fun saveBooked(c: Context, new: Map<Long, Pair<String, Long>>) {
+        booked = new
+        c.hallPrefs().edit().putString("booked", new.entries.joinToString(",") { "${it.key}=${it.value.first}=${it.value.second}" }).apply()
+    }
+    fun book(c: Context, id: Long, key: String, at: Long) = saveBooked(c, booked + (id to (key to at)))
+    fun unbook(c: Context, id: Long) { if (id in booked) saveBooked(c, booked - id) }
+    // أقرب حجز للطاولة؛ يسقط تلقائياً بعد نصف ساعة من موعده
+    fun booking(key: String): Map.Entry<Long, Pair<String, Long>>? = booked.entries
+        .filter { it.value.first == key && it.value.second > System.currentTimeMillis() - 30 * 60000 }
+        .minByOrNull { it.value.second }
+    fun minutesTo(at: Long) = ((at - System.currentTimeMillis()) / 60000).toInt()
+    // محجوزة لغير هذا الزبون إذا قرب الموعد بأقل من مدة جلوس متوسطة
+    fun held(key: String, forId: Long = -1) = booking(key)?.takeIf { it.key != forId && minutesTo(it.value.second) <= average() }?.key
     val calls = mutableStateListOf<String>() // "طابق-طاولة"
     private var server: ServerSocket? = null
     var youth by mutableStateOf("") // لكل طابق أرقام طاولات الشباب، والباقي عوائل
@@ -82,14 +99,18 @@ object Hall {
 
     private fun saveComing(c: Context) = c.hallPrefs().edit()
         .putString("coming", coming.entries.joinToString(",") { "${it.key}=${it.value}" }).apply()
+    var assigned = mapOf<Int, Long>() // رقم الدور -> وقت تحديد طاولته
     fun assign(c: Context, key: String, number: Int) {
+        assigned = assigned + (number to System.currentTimeMillis())
+        c.hallPrefs().edit().putString("assigned", assigned.entries.joinToString(",") { "${it.key}=${it.value}" }).apply()
         if (key in busy) mark(c, key, false)
+        ready(c, key)
         calls.remove(key)
         coming = coming + (key to number); saveComing(c)
     }
-    fun free(chairsNeeded: Int, family: Boolean): List<Pair<String, Int>> = parse(config).flatMapIndexed { f, l ->
+    fun free(chairsNeeded: Int, family: Boolean, forId: Long = -1): List<Pair<String, Int>> = parse(config).flatMapIndexed { f, l ->
         l.mapIndexed { t, chairs -> "${f + 1}-${t + 1}" to chairs }
-    }.filter { it.second >= chairsNeeded && fits(it.first, family) && it.first !in busy && it.first !in coming }.sortedBy { it.second }
+    }.filter { it.second >= chairsNeeded && fits(it.first, family) && it.first !in busy && it.first !in coming && it.first !in prep && held(it.first, forId) == null }.sortedBy { it.second }
     var since by mutableStateOf(mapOf<String, Long>()) // لحظة جلوس كل طاولة
     var history by mutableStateOf(listOf<Int>())       // آخر 30 مدة جلوس بالدقائق
 
@@ -97,21 +118,34 @@ object Hall {
     fun average() = if (history.isEmpty()) 45 else history.average().toInt()
 
     // الانتظار المتوقع لزبون جديد: يوزع المنتظرين قبله على أقرب طاولة تناسبهم
-    fun estimate(ahead: List<Pair<Int, Boolean>>, people: Int, family: Boolean): Int? {
+    // later: حجوزات بلا طاولة محددة (بعد كم دقيقة، العدد، عوائل)
+    fun estimate(ahead: List<Pair<Int, Boolean>>, people: Int, family: Boolean, later: List<Triple<Int, Int, Boolean>> = emptyList()): Int? {
         val avg = average()
         val tables = parse(config).flatMapIndexed { f, l -> l.mapIndexed { t, chairs ->
             val key = "${f + 1}-${t + 1}"
-            Triple(key, chairs, if (key in coming) avg else if (key in busy) maxOf(avg - (minutes(key) ?: 0), 5) else 0)
-        } }.toMutableList()
-        fun take(n: Int, fam: Boolean): Int? {
-            val i = tables.indices.filter { tables[it].second >= n && fits(tables[it].first, fam) }
-                .minWithOrNull(compareBy<Int>({ tables[it].third }, { tables[it].second })) ?: return null
-            val free = tables[i].third
-            tables[i] = tables[i].copy(third = free + avg)
-            return free
+            var ready = if (key in coming) avg else if (key in busy) maxOf(avg - (minutes(key) ?: 0), 5) else if (key in prep) 5 else 0
+            // الطاولة المحجوزة قريباً تبقى لصاحب الحجز
+            booking(key)?.let { val at = maxOf(minutesTo(it.value.second), 0); if (at < ready + avg) ready = maxOf(ready, at) + avg }
+            Triple(key, chairs, ready)
+        } }
+        // الحجز الذي يحين قبل دور الزبون يأخذ طاولة قبله
+        var due = emptyList<Triple<Int, Int, Boolean>>()
+        while (true) {
+        val free = tables.toMutableList()
+        fun take(n: Int, fam: Boolean, from: Int = 0): Int? {
+            val i = free.indices.filter { free[it].second >= n && fits(free[it].first, fam) }
+                .minWithOrNull(compareBy<Int>({ maxOf(free[it].third, from) }, { free[it].second })) ?: return null
+            val start = maxOf(free[i].third, from)
+            free[i] = free[i].copy(third = start + avg)
+            return start
         }
         ahead.forEach { take(it.first, it.second) }
-        return take(people, family)
+        due.forEach { take(it.second, it.third, it.first) }
+        val result = take(people, family) ?: return null
+        val now = later.filter { it.first <= result }.sortedBy { it.first }
+        if (now.size <= due.size) return result
+        due = now
+        }
     }
 
     fun load(c: Context) {
@@ -125,8 +159,13 @@ object Hall {
         busy = c.hallPrefs().getStringSet("busy", emptySet())!!.toSet()
         since = c.hallPrefs().getString("since", "")!!.split(",").filter { "=" in it }
             .associate { it.substringBefore("=") to it.substringAfter("=").toLong() }
+        prep = c.hallPrefs().getStringSet("prep", emptySet())!!.toSet()
         coming = c.hallPrefs().getString("coming", "")!!.split(",").filter { "=" in it }
             .associate { it.substringBefore("=") to it.substringAfter("=").toInt() }
+        booked = c.hallPrefs().getString("booked", "")!!.split(",").map { it.split("=") }.filter { it.size == 3 }
+            .associate { it[0].toLong() to (it[1] to it[2].toLong()) }
+        assigned = c.hallPrefs().getString("assigned", "")!!.split(",").filter { "=" in it }
+            .associate { it.substringBefore("=").toInt() to it.substringAfter("=").toLong() }
         history = c.hallPrefs().getString("history", "")!!.split(",").mapNotNull { it.toIntOrNull() }
     }
     fun mark(c: Context, key: String, full: Boolean) {
@@ -137,6 +176,9 @@ object Hall {
             minutes(key)?.let { if (it in 3..300) history = (history + it).takeLast(30) }
             since = since - key
         }
+        // وصل صاحب الحجز
+        if (full) saveBooked(c, booked.filterValues { it.first != key || minutesTo(it.second) > 15 })
+        setPrep(c, if (!full && key in busy) prep + key else prep - key)
         busy = if (full) busy + key else busy - key
         calls.remove(key)
         c.hallPrefs().edit().putStringSet("busy", busy)
@@ -161,18 +203,31 @@ object Hall {
                         main.post {
                             if (p[1] == "CALL" && p[2] !in calls && p[2] !in coming) {
                                 if (p[2] in busy) mark(app, p[2], false)
+                                ready(app, p[2])
                                 calls.add(p[2])
                             }
                             if (p[1] == "SEAT" && p[2] in coming) mark(app, p[2], true)
                             if (p[1] == "BUSY") mark(app, p[2], true)
+                            if (p[1] == "PREP" && p[2] in busy) mark(app, p[2], false)
+                            if (p[1] == "READY") ready(app, p[2])
                         }
-                        k.getOutputStream().write("$config|${busy.joinToString(",")}|${calls.joinToString(",")}|${since.keys.joinToString(",") { "$it=${minutes(it)}" }}|${coming.entries.joinToString(",") { "${it.key}=${it.value}" }}|$youth|$map\n".toByteArray())
+                        k.getOutputStream().write("$config|${busy.joinToString(",")}|${calls.joinToString(",")}|${since.keys.joinToString(",") { "$it=${minutes(it)}" }}|${coming.entries.joinToString(",") { "${it.key}=${it.value}" }}|$youth|$map|${prep.joinToString(",")}|${booked.values.map { it.first }.distinct().mapNotNull { k -> booking(k)?.let { "$k=${minutesTo(it.value.second)}" } }.joinToString(",")}\n".toByteArray())
                     }
                 }
             }
         }.apply { isDaemon = true }.start()
     }
     fun stop() { server?.close(); server = null }
+}
+
+// من قبل الزبون: المنتظرون قبله، ومن نودي ولم تُحدد له طاولة، والحجوزات القادمة
+fun waitFor(list: List<Ticket>, reserved: List<Ticket>, id: Long?, people: Int, family: Boolean): Int? {
+    val now = System.currentTimeMillis()
+    val called = list.filter { t -> t.status == Status.CALLED && t.calledAt != null && now - t.calledAt < GRACE_MINUTES * 60000L &&
+        (Hall.assigned[t.number] ?: 0L) < t.calledAt - 60000 }
+    val waiting = list.takeWhile { it.id != id }.filter { it.status == Status.WAITING }
+    return Hall.estimate((called + waiting).map { it.people to it.family }, people, family,
+        reserved.filter { it.id !in Hall.booked }.map { Triple(maxOf(Hall.minutesTo(it.reservedFor), 0), it.people, it.family) })
 }
 
 private fun myIp() = runCatching {
@@ -199,7 +254,8 @@ fun TableAlert(vm: QueueViewModel, list: List<Ticket>) {
     val key = Hall.calls.firstOrNull() ?: return
     val (f, t) = key.split("-").map { it.toIntOrNull() ?: 1 }
     val chairs = parse(Hall.config).getOrNull(f - 1)?.getOrNull(t - 1) ?: 0
-    val next = list.firstOrNull { it.status == Status.WAITING && it.people <= chairs && Hall.fits(key, it.family) }
+    val holder = Hall.held(key)
+    val next = list.firstOrNull { it.status == Status.WAITING && (holder == null || it.id == holder) && it.people <= chairs && Hall.fits(key, it.family) }
     AlertDialog(
         onDismissRequest = {},
         title = { Text("🔔 الطابق $f يطلب ضيوفاً") },
@@ -218,11 +274,12 @@ fun TableAlert(vm: QueueViewModel, list: List<Ticket>) {
 private fun SeatPicker(vm: QueueViewModel, ticket: Ticket) {
     val c = LocalContext.current
     fun enter(key: String?) {
+        Hall.unbook(c, ticket.id)
         vm.update(ticket.copy(status = Status.SEATED))
         if (key != null) Hall.assign(c, key, ticket.number)
         Hall.seating = null
     }
-    val free = Hall.free(ticket.people, ticket.family)
+    val free = Hall.free(ticket.people, ticket.family, ticket.id)
     AlertDialog(
         onDismissRequest = { Hall.seating = null },
         title = { Text("طاولة الدور ${ticket.number} (${ticket.people} أشخاص)") },
@@ -241,6 +298,38 @@ private fun SeatPicker(vm: QueueViewModel, ticket: Ticket) {
 }
 
 // شاشة الفتح: تحديد دور هذا الجهاز
+// زر في بطاقة الحجز: يحدد طاولة لهذا الموعد
+@Composable
+fun BookTable(t: Ticket) {
+    val c = LocalContext.current
+    if (parse(Hall.config).isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    val current = Hall.booked[t.id]?.first
+    Btn(current?.let { "🪑 طابق ${it.substringBefore("-")} · طاولة ${it.substringAfter("-")}" } ?: "🪑 حدد طاولة", Booked, Modifier.fillMaxWidth()) { open = true }
+    if (!open) return
+    // تُستبعد الطاولات المحجوزة في وقت متقارب
+    val tables = parse(Hall.config).flatMapIndexed { f, l -> l.mapIndexed { i, chairs -> "${f + 1}-${i + 1}" to chairs } }
+        .filter { (key, chairs) -> chairs >= t.people && Hall.fits(key, t.family) && Hall.booked.none {
+            it.key != t.id && it.value.first == key && kotlin.math.abs(it.value.second - t.reservedFor) < Hall.average() * 60000L } }
+        .sortedBy { it.second }
+    AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("طاولة الحجز (${t.people} أفراد)") },
+        text = {
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                if (tables.isEmpty()) Text("لا توجد طاولة تناسب العدد في هذا الوقت")
+                tables.forEach { (key, chairs) ->
+                    TextButton({ Hall.book(c, t.id, key, t.reservedFor); open = false }) {
+                        Text("طابق ${key.substringBefore("-")} · طاولة ${key.substringAfter("-")} ($chairs كراسي)")
+                    }
+                }
+            }
+        },
+        confirmButton = { if (current != null) TextButton({ Hall.unbook(c, t.id); open = false }) { Text("إلغاء التحديد") } },
+        dismissButton = { TextButton({ open = false }) { Text("رجوع") } }
+    )
+}
+
 @Composable
 fun ModePicker(done: () -> Unit) {
     val c = LocalContext.current
@@ -265,8 +354,14 @@ fun Tables(manager: Boolean) {
     var ip by remember { mutableStateOf(c.hallPrefs().getString("hostIp", "")!!) }
     var code by remember { mutableStateOf(c.hallPrefs().getString("hostCode", "")!!) }
     var remote by remember { mutableStateOf<List<String>?>(null) }
+    var fails by remember { mutableIntStateOf(0) }
+    val offline = floorMode && (remote == null || fails >= 2)
     LaunchedEffect(floorMode) {
-        while (floorMode) { remote = send(ip, "$code|GET|-"); delay(3000) }
+        while (floorMode) {
+            val reply = send(ip, "$code|GET|-")
+            if (reply != null) { remote = reply; fails = 0 } else fails++
+            delay(3000)
+        }
     }
     val config = if (floorMode) remote?.getOrNull(0).orEmpty() else Hall.config
     val busy = if (floorMode) remote?.getOrNull(1).orEmpty().split(",").toSet() else Hall.busy
@@ -278,6 +373,11 @@ fun Tables(manager: Boolean) {
     val coming = if (floorMode) remote?.getOrNull(4).orEmpty().split(",").filter { "=" in it }
         .associate { it.substringBefore("=") to (it.substringAfter("=").toIntOrNull() ?: 0) } else Hall.coming
     val youth = if (floorMode) remote?.getOrNull(5).orEmpty() else Hall.youth
+    val prep = if (floorMode) remote?.getOrNull(7).orEmpty().split(",").toSet() else Hall.prep
+    val reservedIn = if (floorMode) remote?.getOrNull(8).orEmpty().split(",").filter { "=" in it }
+        .associate { it.substringBefore("=") to (it.substringAfter("=").toIntOrNull() ?: 0) }
+        else tick.let { Hall.booked.values.map { it.first }.distinct().mapNotNull { k -> Hall.booking(k)?.let { k to Hall.minutesTo(it.value.second) } }.toMap() }
+    fun clock(minutes: Int) = java.text.SimpleDateFormat("h:mm", java.util.Locale.US).format(java.util.Date(System.currentTimeMillis() + (minutes + 1) * 60000L))
     val map = if (floorMode) remote?.getOrNull(6).orEmpty() else Hall.map
     var myFloor by remember { mutableIntStateOf(c.hallPrefs().getInt("myFloor", 0)) } // 0 = كل الطوابق
     var hallFloor by remember { mutableIntStateOf(0) } // الطابق المعروض في الاستقبال
@@ -360,42 +460,59 @@ fun Tables(manager: Boolean) {
 
     // تأكيد قبل أي ضغطة تغيّر طاولة مشغولة، أو تطلب ضيوفاً من الطابق
     var ask by remember { mutableStateOf<String?>(null) }
-    ask?.takeIf { it !in coming && (floorMode || it in busy) }?.let { key ->
+    ask?.takeIf { !offline && it !in coming }?.let { key ->
         val (f, t) = key.split("-")
-        val time = times[key]?.let { "\nمدة الجلوس: $it دقيقة" }.orEmpty()
+        val time = times[key]?.let { "\nمدة الجلوس: $it دقيقة" }.orEmpty() +
+            reservedIn[key]?.let { "\n🗓 محجوزة الساعة ${clock(it)}" }.orEmpty()
         AlertDialog(
             onDismissRequest = { ask = null },
             title = { Text("الطابق $f · طاولة $t") },
             text = { Text(when {
-                !floorMode -> "تفريغ الطاولة؟$time"
+                key in prep -> "انتهى التحضير والطاولة جاهزة؟"
+                !floorMode && key in busy -> "تفريغ الطاولة؟$time"
+                !floorMode -> "الطاولة فارغة. هل جلس عليها زبائن؟"
                 key in busy -> "طلب ضيوف؟ ستتحول الطاولة من مشغولة إلى فارغة.$time"
                 else -> "طلب ضيوف لهذه الطاولة؟"
             }) },
             confirmButton = { TextButton({
-                if (floorMode) scope.launch { send(ip, "$code|CALL|$key")?.let { remote = it } }
-                else Hall.mark(c, key, false)
+                if (floorMode) scope.launch { send(ip, "$code|${if (key in prep) "READY" else "CALL"}|$key")?.let { remote = it } }
+                else if (key in prep) Hall.ready(c, key) else Hall.mark(c, key, key !in busy)
                 ask = null
-            }) { Text(if (floorMode) "🔔 اطلب" else "تفريغ", fontSize = if (floorMode) 22.sp else 14.sp) } },
-            dismissButton = { TextButton({ ask = null }) { Text("رجوع", fontSize = if (floorMode) 22.sp else 14.sp) } }
+            }) { Text(if (key in prep) "✓ جاهزة" else if (floorMode) "🔔 اطلب" else if (key in busy) "تفريغ" else "مشغولة", fontSize = if (floorMode) 22.sp else 14.sp) } },
+            dismissButton = { Row {
+                TextButton({ ask = null }) { Text("رجوع", fontSize = if (floorMode) 22.sp else 14.sp) }
+                if (floorMode && key in busy) TextButton({
+                    scope.launch { send(ip, "$code|PREP|$key")?.let { remote = it } }
+                    ask = null
+                }) { Text("🧽 تحضير", fontSize = 22.sp) }
+            } }
         )
     }
 
     val visible = parse(config).flatMapIndexed { f, l -> if (mine(f + 1)) l.indices.map { "${f + 1}-${it + 1}" } else emptyList() }
     val busyCount = visible.count { it in busy && it !in coming }
     val comingCount = visible.count { it in coming }
+    val prepCount = visible.count { it in prep && it !in coming }
 
     Column(Modifier.fillMaxSize()) {
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Text(if (!floorMode) "صالة المطعم" else if (remote == null) "⚠️ غير متصل" else if (selected == 0) "اختر طابقك" else "طابق $selected",
+            Text(if (!floorMode) "صالة المطعم" else if (offline) "⚠️ غير متصل" else if (selected == 0) "اختر طابقك" else "طابق $selected",
                 style = if (floorMode) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge)
             TextButton({ setup = true }) { Text(if (floorMode) "⚙️" else "⚙️ إعداد الصالة", fontSize = if (floorMode) 24.sp else 14.sp) }
+        }
+        if (offline) Surface(Modifier.fillMaxWidth(), color = Busy, shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(14.dp)) {
+                Text("⚠️ انقطع الاتصال بالاستقبال", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("البيانات المعروضة قديمة. تأكد من الواي فاي ومن تشغيل جهاز الاستقبال.", color = Color.White, fontSize = 16.sp)
+            }
         }
         if (floorMode && floorCount > 0 && selected !in 1..floorCount)
             Btn("اختر طابق هذا الجهاز", Coming, Modifier.fillMaxWidth()) { setup = true }
         if (!floorMode) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Stat("فارغة", visible.size - busyCount - comingCount, Free, Modifier.weight(1f))
+            Stat("فارغة", visible.size - busyCount - comingCount - prepCount, Free, Modifier.weight(1f))
             Stat("مشغولة", busyCount, Busy, Modifier.weight(1f))
+            Stat("تحضير", prepCount, Prep, Modifier.weight(1f))
             Stat("قادم", comingCount, Coming, Modifier.weight(1f))
         }
         if (!floorMode && floorCount > 1) FloorChips(floorCount, selected) { hallFloor = it }
@@ -413,12 +530,12 @@ fun Tables(manager: Boolean) {
                         if (t == null) Marker(id, cell) else {
                             val key = "${f + 1}-$t"
                             val status = if (key in coming) "دور ${coming[key]}" else if (key in calling) "🔔 طلب"
-                                else if (key in busy) times[key]?.let { "⏱ ${it}د" } ?: "مشغولة" else "فارغة"
+                                else if (key in busy) times[key]?.let { "⏱ ${it}د" } ?: "مشغولة" else if (key in prep) "🧽 تحضير" else reservedIn[key]?.takeIf { it <= 120 }?.let { "🗓 ${clock(it)}" } ?: "فارغة"
                             val section = if (youth.none { it.isDigit() }) "" else if (Hall.isYouth(youth, f + 1, t)) "شباب " else "عوائل "
-                            TableShape(t, chairs[t - 1], status, section, if (key in coming) Coming else if (key in busy) Busy else Free, cell, floorMode) {
+                            TableShape(t, chairs[t - 1], status, section, if (key in coming) Coming else if (key in busy) Busy else if (key in prep) Prep else if ((reservedIn[key] ?: 999) <= 15) Booked else Free, cell, floorMode) tap@{
+                                if (offline) return@tap
                                 if (key in coming) confirm = key
-                                else if (floorMode || key in Hall.busy) ask = key
-                                else Hall.mark(c, key, true)
+                                else ask = key
                             }
                         }
                     }
@@ -429,7 +546,7 @@ fun Tables(manager: Boolean) {
             style = MaterialTheme.typography.bodySmall)
     }
     // أسفل الشاشة ليصل إليه الإبهام، والباقي يظهر برتقالياً على الخريطة
-    if (floorMode) shown.entries.take(2).forEach { (key, number) ->
+    if (floorMode && !offline) shown.entries.take(2).forEach { (key, number) ->
         val (f, t) = key.split("-")
         Raised(Coming, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), onClick = { confirm = key }) {
             Text("🚶 دور $number قادم", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -483,7 +600,7 @@ private fun FloorEditor(f: Int) {
         FilterChip(t in mine, { saveYouth(mine + t) }, { Text("شباب") })
     }
     // الحذف يغيّر أرقام ما بعدها، فلا يُسمح به وهي مستعملة
-    val inUse = (Hall.busy + Hall.coming.keys + Hall.calls).any { it.startsWith("$f-") && it.substringAfter("-").toInt() >= t }
+    val inUse = (Hall.busy + Hall.prep + Hall.coming.keys + Hall.calls).any { it.startsWith("$f-") && it.substringAfter("-").toInt() >= t }
     if (inUse) Text("للحذف فرّغ هذه الطاولة وما بعدها أولاً", style = MaterialTheme.typography.bodySmall)
     else TextButton({
         saveYouth(mine.filter { it != t }.map { if (it > t) it - 1 else it }.toSet())
@@ -539,6 +656,8 @@ private fun Stat(label: String, count: Int, color: Color, modifier: Modifier) = 
 }
 
 private const val COLS = 4
+private val Prep = Color(0xFF7C3AED)
+private val Booked = Color(0xFF0369A1)
 private fun span(id: String, chairs: List<Int>) = if ((id.toIntOrNull()?.let { chairs.getOrNull(it - 1) } ?: 0) >= 6) 2 else 1
 
 // أماكن عناصر الطابق: المحفوظة أولاً، ثم توضع بقية الطاولات في أول خانة فارغة
@@ -709,12 +828,26 @@ class AlertService : Service() {
         Hall.load(this)
         scope.launch {
             var seen = setOf<String>()
+            var fails = 0
+            var connected = false
+            var reminded = setOf<String>()
             while (true) {
                 val prefs = hallPrefs()
                 var now: Set<String>? = null
+                var reply: List<String>? = null
                 if (prefs.getBoolean("floorMode", false)) {
                     val mine = prefs.getInt("myFloor", 0)
-                    val reply = send(prefs.getString("hostIp", "")!!, "${prefs.getString("hostCode", "")}|GET|-")
+                    reply = send(prefs.getString("hostIp", "")!!, "${prefs.getString("hostCode", "")}|GET|-")
+                    val manager = getSystemService(NotificationManager::class.java)
+                    if (reply != null) { connected = true; fails = 0; manager.cancel(999) }
+                    // بعد ثلاث محاولات فاشلة، ثم يتكرر ما دام الانقطاع مستمراً
+                    else if (connected && ++fails >= 3 && (fails - 3) % 10 == 0) {
+                        manager.cancel(999)
+                        manager.notify(999, note("نداء", "⚠️ انقطع الاتصال بالاستقبال", 4))
+                        val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+                        tone.startTone(ToneGenerator.TONE_SUP_ERROR, 2000)
+                        launch { delay(2500); tone.release() }
+                    }
                     now = reply?.getOrNull(4)?.split(",")?.filter { "=" in it && it.startsWith("$mine-") }?.toSet()
                 } else {
                     Hall.start(this@AlertService)
@@ -731,6 +864,24 @@ class AlertService : Service() {
                         launch { delay(2000); tone.release() }
                     }
                     seen = now
+                }
+                // تنبيه الحجز قبل ربع ساعة، مرة واحدة لكل طاولة
+                val floor = prefs.getBoolean("floorMode", false)
+                val soon: Map<String, Int>? = if (floor) reply?.getOrNull(8)?.split(",")?.filter { "=" in it }
+                    ?.associate { it.substringBefore("=") to (it.substringAfter("=").toIntOrNull() ?: 0) }
+                    ?.filterKeys { it.startsWith("${prefs.getInt("myFloor", 0)}-") }
+                else Hall.booked.values.map { it.first }.distinct().mapNotNull { k -> Hall.booking(k)?.let { k to Hall.minutesTo(it.value.second) } }.toMap()
+                if (soon != null) {
+                    val due = soon.filterValues { it in 0..15 }
+                    (due.keys - reminded).forEach { key ->
+                        val (f, t) = key.split("-")
+                        getSystemService(NotificationManager::class.java).notify("book$key".hashCode(),
+                            note("نداء", "🗓 حجز بعد ${due[key]} د · طابق $f طاولة $t", 4))
+                        val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+                        tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 1000)
+                        launch { delay(1500); tone.release() }
+                    }
+                    reminded = due.keys
                 }
                 delay(3000)
             }

@@ -48,5 +48,14 @@ fun Context.whatsapp(t: Ticket) = open(Intent(Intent.ACTION_VIEW,
 fun Context.sms(t: Ticket) = open(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${t.phone}"))
     .putExtra("sms_body", message(t)))
 
+// رسالة وقت الانتظار المتوقع
+fun Context.sendWait(t: Ticket, minutes: Int, viaWhatsapp: Boolean) {
+    val place = RESTAURANT.trim().let { if (it.isEmpty()) "" else " في $it" }
+    val wait = if (minutes == 0) "طاولتكم متاحة قريباً جداً." else "مدة الانتظار المتوقعة نحو $minutes دقيقة (تقديرية)."
+    val text = "أهلاً بكم$place. رقم دوركم ${t.number}. $wait سنبلغكم عند جاهزية مكانكم."
+    open(if (viaWhatsapp) Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${intl(t.phone)}?text=${Uri.encode(text)}"))
+        else Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${t.phone}")).putExtra("sms_body", text))
+}
+
 // يفتح تطبيق الاتصال بالرقم جاهزاً (لا يحتاج صلاحية، والموظف يضغط اتصال بنفسه)
 fun Context.dial(t: Ticket) = open(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${t.phone}")))

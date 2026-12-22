@@ -368,6 +368,7 @@ private fun tableSize(people: Int) = when {
 
 @Composable
 fun Register(vm: QueueViewModel, list: List<Ticket>) {
+    val reserved by remember { vm.reserved }.collectAsStateWithLifecycle(emptyList())
     val context = LocalContext.current
     var name by rememberSaveable { mutableStateOf("") }
     var phone by rememberSaveable { mutableStateOf("") }
@@ -412,7 +413,7 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
             // المنتظرون في نفس القسم ويحتاجون نفس حجم الطاولة
             val ahead = list.count { it.status == Status.WAITING && it.family == family &&
                 tableSize(it.people) == tableSize(count) }
-            if (!reserve && count in 1..30) Hall.estimate(list.filter { it.status == Status.WAITING }.map { it.people to it.family }, count, family)?.let {
+            if (!reserve && count in 1..30) waitFor(list, reserved, null, count, family)?.let {
                 Text(if (it == 0) "🍽 توجد طاولة الآن" else "🕒 الانتظار المتوقع: نحو $it دقيقة",
                     Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             }
@@ -436,6 +437,7 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
 
 @Composable
 fun Queue(vm: QueueViewModel, list: List<Ticket>) {
+    val reserved by remember { vm.reserved }.collectAsStateWithLifecycle(emptyList())
     val context = LocalContext.current
     var seats by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf(true) }
@@ -516,6 +518,15 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                             val left = (it + GRACE_MINUTES * 60_000 - now) / 1000
                             Text(if (left > 0) "⏱ %d:%02d".format(left / 60, left % 60) else "انتهت المهلة", color = Accent)
                         }
+                    }
+                }
+                // وقت الانتظار المتوقع، مقرّباً لأعلى خمس دقائق، وإرساله لا يغيّر حالة الدور
+                if (t.status == Status.WAITING) waitFor(list, reserved, t.id, t.people, t.family)?.let {
+                    val minutes = (it + 4) / 5 * 5
+                    Text(if (minutes == 0) "⏳ طاولته متاحة الآن" else "⏳ الانتظار المتوقع: نحو $minutes دقيقة", fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Btn("📩 الوقت بالواتساب", Green, Modifier.weight(1f)) { context.sendWait(t, minutes, true) }
+                        Btn("📩 الوقت SMS", Teal, Modifier.weight(1f)) { context.sendWait(t, minutes, false) }
                     }
                 }
                 fun call(send: () -> Unit) {
@@ -606,7 +617,8 @@ fun Reservations(vm: QueueViewModel, list: List<Ticket>) {
                     Btn("اتصال", Color(0xFF1D4ED8), Modifier.weight(1f)) { context.dial(t) }
                     Btn("▶ تفعيل الآن", Green, Modifier.weight(1f)) { vm.activateNow(t) }
                 }
-                Btn("✕ إلغاء الحجز", Gray, Modifier.fillMaxWidth()) { vm.update(t.copy(status = Status.CANCELLED)) }
+                BookTable(t)
+                Btn("✕ إلغاء الحجز", Gray, Modifier.fillMaxWidth()) { Hall.unbook(context, t.id); vm.update(t.copy(status = Status.CANCELLED)) }
             }
         }
     }
