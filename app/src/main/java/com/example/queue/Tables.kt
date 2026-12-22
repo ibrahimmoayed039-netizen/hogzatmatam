@@ -464,35 +464,35 @@ fun Tables(manager: Boolean) {
         val (f, t) = key.split("-")
         val time = times[key]?.let { "\nمدة الجلوس: $it دقيقة" }.orEmpty() +
             reservedIn[key]?.let { "\n🗓 محجوزة الساعة ${clock(it)}" }.orEmpty()
+        fun act(command: String, local: () -> Unit) {
+            if (floorMode) scope.launch { send(ip, "$code|$command|$key")?.let { remote = it } } else local()
+            ask = null
+        }
         AlertDialog(
             onDismissRequest = { ask = null },
             title = { Text("الطابق $f · طاولة $t") },
             text = { Text(when {
                 key in prep -> "انتهى التحضير والطاولة جاهزة؟"
-                !floorMode && key in busy -> "تفريغ الطاولة؟$time"
-                !floorMode -> "الطاولة فارغة. هل جلس عليها زبائن؟"
-                key in busy -> "طلب ضيوف؟ ستتحول الطاولة من مشغولة إلى فارغة.$time"
-                else -> "طلب ضيوف لهذه الطاولة؟"
+                key in busy -> "الطاولة مشغولة.$time"
+                else -> "الطاولة فارغة.$time"
             }) },
-            confirmButton = { TextButton({
-                if (floorMode) scope.launch { send(ip, "$code|${if (key in prep) "READY" else "CALL"}|$key")?.let { remote = it } }
-                else if (key in prep) Hall.ready(c, key) else Hall.mark(c, key, key !in busy)
-                ask = null
-            }) { Text(if (key in prep) "✓ جاهزة" else if (floorMode) "🔔 اطلب" else if (key in busy) "تفريغ" else "مشغولة", fontSize = if (floorMode) 22.sp else 14.sp) } },
-            dismissButton = { Row {
-                TextButton({ ask = null }) { Text("رجوع", fontSize = if (floorMode) 22.sp else 14.sp) }
-                if (floorMode && key in busy) TextButton({
-                    scope.launch { send(ip, "$code|PREP|$key")?.let { remote = it } }
-                    ask = null
-                }) { Text("🧽 تحضير", fontSize = 22.sp) }
+            confirmButton = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val all = Modifier.fillMaxWidth()
+                when {
+                    key in prep -> Btn("✓ جاهزة", Free, all) { act("READY") { Hall.ready(c, key) } }
+                    key in busy -> {
+                        Btn("✓ انتهوا (تحضير الطاولة)", Prep, all) { act("PREP") { Hall.mark(c, key, false) } }
+                        if (floorMode) Btn("🔔 جاهزة، اطلب ضيوفاً", Free, all) { act("CALL") {} }
+                    }
+                    else -> {
+                        Btn("🪑 جلسوا", Busy, all) { act("BUSY") { Hall.mark(c, key, true) } }
+                        if (floorMode) Btn("🔔 اطلب ضيوفاً", Free, all) { act("CALL") {} }
+                    }
+                }
+                TextButton({ ask = null }, all) { Text("رجوع", fontSize = if (floorMode) 22.sp else 14.sp) }
             } }
         )
     }
-
-    val visible = parse(config).flatMapIndexed { f, l -> if (mine(f + 1)) l.indices.map { "${f + 1}-${it + 1}" } else emptyList() }
-    val busyCount = visible.count { it in busy && it !in coming }
-    val comingCount = visible.count { it in coming }
-    val prepCount = visible.count { it in prep && it !in coming }
 
     Column(Modifier.fillMaxSize()) {
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
