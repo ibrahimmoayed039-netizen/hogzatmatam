@@ -245,6 +245,28 @@ private suspend fun send(ip: String, line: String): List<String>? = withContext(
     }.getOrNull()
 }
 
+// يبحث عن الاستقبال في كل شبكة محلية متصل بها الجهاز؛ لا يرد إلا من يطابق رمزه
+private suspend fun findHost(code: String): String? = withContext(Dispatchers.IO) {
+    if (code.isBlank()) return@withContext null
+    val prefixes = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
+            .filter { it is Inet4Address && it.isSiteLocalAddress }.map { it.hostAddress!!.substringBeforeLast(".") }.distinct()
+    }.getOrDefault(emptyList())
+    prefixes.firstNotNullOfOrNull { prefix ->
+        (1..254).map { n ->
+            async {
+                runCatching {
+                    Socket().use { s ->
+                        s.connect(InetSocketAddress("$prefix.$n", PORT), 600); s.soTimeout = 2000
+                        s.getOutputStream().write("$code|GET|-\n".toByteArray())
+                        "$prefix.$n".takeIf { s.getInputStream().bufferedReader().readLine()?.contains("|") == true }
+                    }
+                }.getOrNull()
+            }
+        }.awaitAll().firstNotNullOfOrNull { it }
+    }
+}
+
 // تنبيه الجهاز الرئيسي: يقترح أول منتظر يناسب عدد الكراسي
 @Composable
 fun TableAlert(vm: QueueViewModel, list: List<Ticket>) {
@@ -358,7 +380,12 @@ fun Tables(manager: Boolean) {
     val offline = floorMode && (remote == null || fails >= 2)
     LaunchedEffect(floorMode) {
         while (floorMode) {
-            val reply = send(ip, "$code|GET|-")
+            var reply = send(ip, "$code|GET|-")
+            // عند الفشل يبحث عن العنوان الجديد، ثم يعيد البحث كل خمس محاولات
+            if (reply == null && fails % 5 == 0) findHost(code)?.let {
+                ip = it; c.hallPrefs().edit().putString("hostIp", it).apply()
+                reply = send(it, "$code|GET|-")
+            }
             if (reply != null) { remote = reply; fails = 0 } else fails++
             delay(3000)
         }
@@ -415,7 +442,7 @@ fun Tables(manager: Boolean) {
             }
             if (floorMode) {
                 SetupCard("📶 الربط بالاستقبال") {
-                    OutlinedTextField(ip, { ip = it; c.hallPrefs().edit().putString("hostIp", it).apply() }, Modifier.fillMaxWidth(), label = { Text("عنوان الجهاز الرئيسي") }, singleLine = true)
+                    OutlinedTextField(ip, { ip = it; c.hallPrefs().edit().putString("hostIp", it).apply() }, Modifier.fillMaxWidth(), label = { Text("عنوان الجهاز الرئيسي (يُكتشف تلقائياً)") }, singleLine = true)
                     OutlinedTextField(code, { code = it; c.hallPrefs().edit().putString("hostCode", it).apply() }, Modifier.fillMaxWidth(), label = { Text("رمز الربط") }, singleLine = true)
                     Text(if (remote == null) "⚠️ غير متصل" else "✅ متصل")
                 }
@@ -835,6 +862,7 @@ class AlertService : Service() {
             var seen = setOf<String>()
             var fails = 0
             var connected = false
+            var misses = 0
             var reminded = setOf<String>()
             while (true) {
                 val prefs = hallPrefs()
@@ -844,6 +872,9 @@ class AlertService : Service() {
                     val mine = prefs.getInt("myFloor", 0)
                     reply = send(prefs.getString("hostIp", "")!!, "${prefs.getString("hostCode", "")}|GET|-")
                     val manager = getSystemService(NotificationManager::class.java)
+                    // يعمل والشاشة مغلقة أيضاً؛ المحاولة التالية تستعمل العنوان الجديد
+                    if (reply == null) { if (misses++ % 5 == 0) findHost(prefs.getString("hostCode", "")!!)?.let { prefs.edit().putString("hostIp", it).apply() } }
+                    else misses = 0
                     if (reply != null) { connected = true; fails = 0; manager.cancel(999) }
                     // بعد ثلاث محاولات فاشلة، ثم يتكرر ما دام الانقطاع مستمراً
                     else if (connected && ++fails >= 3 && (fails - 3) % 10 == 0) {
