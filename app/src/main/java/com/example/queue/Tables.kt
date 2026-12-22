@@ -16,6 +16,7 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Handler
 import android.os.Looper
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -23,6 +24,26 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -42,6 +63,7 @@ private fun parse(s: String) = rawFloors(s).map { f -> f.split(" ").mapNotNull {
 // الجهاز الرئيسي: يحفظ حالة الطاولات ويستقبل نداءات أجهزة الطوابق
 object Hall {
     var config by mutableStateOf("")
+    var map by mutableStateOf("") // "طابق-عنصر=خانة"، العنصر رقم طاولة أو D مدخل أو W شباك
     var busy by mutableStateOf(setOf<String>())
     val calls = mutableStateListOf<String>() // "طابق-طاولة"
     private var server: ServerSocket? = null
@@ -94,6 +116,7 @@ object Hall {
 
     fun load(c: Context) {
         youth = c.hallPrefs().getString("youth", "") ?: ""
+        map = c.hallPrefs().getString("map", "") ?: ""
         config = c.hallPrefs().getString("floors", "") ?: ""
         if (':' in config) config = config.split(",").joinToString("") { f ->
             val (n, ch) = f.split(":")
@@ -143,7 +166,7 @@ object Hall {
                             if (p[1] == "SEAT" && p[2] in coming) mark(app, p[2], true)
                             if (p[1] == "BUSY") mark(app, p[2], true)
                         }
-                        k.getOutputStream().write("$config|${busy.joinToString(",")}|${calls.joinToString(",")}|${since.keys.joinToString(",") { "$it=${minutes(it)}" }}|${coming.entries.joinToString(",") { "${it.key}=${it.value}" }}|$youth\n".toByteArray())
+                        k.getOutputStream().write("$config|${busy.joinToString(",")}|${calls.joinToString(",")}|${since.keys.joinToString(",") { "$it=${minutes(it)}" }}|${coming.entries.joinToString(",") { "${it.key}=${it.value}" }}|$youth|$map\n".toByteArray())
                     }
                 }
             }
@@ -217,6 +240,23 @@ private fun SeatPicker(vm: QueueViewModel, ticket: Ticket) {
     )
 }
 
+// شاشة الفتح: تحديد دور هذا الجهاز
+@Composable
+fun ModePicker(done: () -> Unit) {
+    val c = LocalContext.current
+    val floor = c.hallPrefs().getBoolean("floorMode", false)
+    fun pick(f: Boolean) {
+        c.hallPrefs().edit().putBoolean("floorMode", f).apply()
+        if (f) Hall.stop()
+        done()
+    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp, androidx.compose.ui.Alignment.CenterVertically)) {
+        Text("هذا الجهاز:", style = MaterialTheme.typography.titleLarge)
+        Btn("🏠 رئيسي (الاستقبال)" + if (!floor) " ✓" else "", Free, Modifier.fillMaxWidth()) { pick(false) }
+        Btn("🏢 فرعي (موظف الطابق)" + if (floor) " ✓" else "", Coming, Modifier.fillMaxWidth()) { pick(true) }
+    }
+}
+
 @Composable
 fun Tables(manager: Boolean) {
     val c = LocalContext.current
@@ -238,9 +278,15 @@ fun Tables(manager: Boolean) {
     val coming = if (floorMode) remote?.getOrNull(4).orEmpty().split(",").filter { "=" in it }
         .associate { it.substringBefore("=") to (it.substringAfter("=").toIntOrNull() ?: 0) } else Hall.coming
     val youth = if (floorMode) remote?.getOrNull(5).orEmpty() else Hall.youth
+    val map = if (floorMode) remote?.getOrNull(6).orEmpty() else Hall.map
     var myFloor by remember { mutableIntStateOf(c.hallPrefs().getInt("myFloor", 0)) } // 0 = كل الطوابق
-    fun mine(f: Int) = !floorMode || myFloor == 0 || myFloor == f
-    val shown = coming.filterKeys { mine(it.substringBefore("-").toInt()) }
+    var hallFloor by remember { mutableIntStateOf(0) } // الطابق المعروض في الاستقبال
+    val floorCount = parse(config).size
+    val selected = if (floorMode) myFloor else if (hallFloor <= floorCount) hallFloor else 0
+    fun mine(f: Int) = selected == f || (!floorMode && selected == 0) // الفرعي لطابقه فقط
+    var setup by remember { mutableStateOf(false) }
+    // الاستقبال يرى كل القادمين مهما كان الطابق المعروض
+    val shown = coming.filterKeys { !floorMode || mine(it.substringBefore("-").toInt()) }
     var confirm by remember { mutableStateOf<String?>(null) }
     confirm?.takeIf { it in coming }?.let { key ->
         val (f, t) = key.split("-")
@@ -252,78 +298,383 @@ fun Tables(manager: Boolean) {
                 if (floorMode) scope.launch { send(ip, "$code|SEAT|$key")?.let { remote = it } }
                 else Hall.mark(c, key, true)
                 confirm = null
-            }) { Text("✓ جلس") } },
+            }) { Text("✓ جلس", fontSize = if (floorMode) 22.sp else 14.sp) } },
             dismissButton = { TextButton({ if (!floorMode) Hall.mark(c, key, false); confirm = null }) {
-                Text(if (floorMode) "ليس بعد" else "لم يحضر: تفريغ") } }
+                Text(if (floorMode) "ليس بعد" else "لم يحضر: تفريغ", fontSize = if (floorMode) 22.sp else 14.sp) } }
         )
     }
     val calling = if (floorMode) remote?.getOrNull(2).orEmpty().split(",").toSet() else Hall.calls.toSet()
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (manager || floorMode || Hall.config.isEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!floorMode, { floorMode = false; c.hallPrefs().edit().putBoolean("floorMode", false).apply(); Hall.start(c) }, { Text("الجهاز الرئيسي") })
-            FilterChip(floorMode, { floorMode = true; c.hallPrefs().edit().putBoolean("floorMode", true).apply(); Hall.stop() }, { Text("جهاز طابق") })
-        }
-        if (floorMode) {
-            OutlinedTextField(ip, { ip = it; c.hallPrefs().edit().putString("hostIp", it).apply() }, label = { Text("عنوان الجهاز الرئيسي") }, singleLine = true)
-            OutlinedTextField(code, { code = it; c.hallPrefs().edit().putString("hostCode", it).apply() }, label = { Text("رمز الربط") }, singleLine = true)
-            Text(if (remote == null) "⚠️ غير متصل" else "✅ متصل")
-        } else {
-            Text("للربط: العنوان ${myIp()} · الرمز ${Hall.code(c)}")
-            if (manager) {
-                val floors = rawFloors(Hall.config)
-                fun save(l: List<String>) {
-                    Hall.config = l.joinToString("") { "$it;" }
-                    c.hallPrefs().edit().putString("floors", Hall.config).apply()
+    if (setup) {
+        BackHandler { setup = false }
+        var section by remember { mutableIntStateOf(0) } // 0 الطوابق، 1 الخريطة، 2 الربط
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("⚙️ إعداد الصالة", style = MaterialTheme.typography.titleLarge)
+                TextButton({ setup = false }) { Text("→ رجوع") }
+            }
+            if (floorMode) {
+                SetupCard("📶 الربط بالاستقبال") {
+                    OutlinedTextField(ip, { ip = it; c.hallPrefs().edit().putString("hostIp", it).apply() }, Modifier.fillMaxWidth(), label = { Text("عنوان الجهاز الرئيسي") }, singleLine = true)
+                    OutlinedTextField(code, { code = it; c.hallPrefs().edit().putString("hostCode", it).apply() }, Modifier.fillMaxWidth(), label = { Text("رمز الربط") }, singleLine = true)
+                    Text(if (remote == null) "⚠️ غير متصل" else "✅ متصل")
                 }
-                val young = List(floors.size) { Hall.youth.split(";").getOrElse(it) { "" } }
-                floors.forEachIndexed { i, text ->
-                    OutlinedTextField(text, { v ->
-                        val clean = v.map { it.digitToIntOrNull()?.digitToChar() ?: ' ' }.joinToString("")
-                        save(floors.toMutableList().also { it[i] = clean })
-                    }, Modifier.fillMaxWidth(), label = { Text("ط${i + 1}: كراسي كل طاولة (مثال 2 4 4 6)") })
-                    OutlinedTextField(young[i], { v ->
-                        val clean = v.map { it.digitToIntOrNull()?.digitToChar() ?: ' ' }.joinToString("")
-                        Hall.youth = young.toMutableList().also { it[i] = clean }.joinToString("") { "$it;" }
+                SetupCard("🏢 طابق هذا الجهاز") {
+                    if (floorCount == 0) Text("تظهر الطوابق بعد الاتصال")
+                    FloorChips(floorCount, myFloor, all = false) { myFloor = it; c.hallPrefs().edit().putInt("myFloor", it).apply() }
+                }
+            } else {
+                if (manager) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("الطوابق", "الخريطة", "الربط").forEachIndexed { n, name -> FilterChip(section == n, { section = n }, { Text(name) }) }
+                }
+                if (!manager || section == 2) SetupCard("📶 ربط أجهزة الطوابق") {
+                    Text("العنوان")
+                    Text(myIp(), style = MaterialTheme.typography.headlineSmall)
+                    Text("رمز الربط")
+                    Text(Hall.code(c), style = MaterialTheme.typography.headlineMedium)
+                }
+                if (manager && section == 0) {
+                    val floors = rawFloors(Hall.config)
+                    fun save(l: List<String>) {
+                        Hall.config = l.joinToString("") { "$it;" }
+                        c.hallPrefs().edit().putString("floors", Hall.config).apply()
+                    }
+                    parse(Hall.config).forEachIndexed { i, chairs ->
+                        SetupCard("الطابق ${i + 1} · ${chairs.size} طاولات · ${chairs.sum()} كرسي") { FloorEditor(i + 1) }
+                    }
+                    Btn("+ إضافة طابق", Free, Modifier.fillMaxWidth()) { save(floors + "4 4 4 4") }
+                    if (floors.isNotEmpty()) TextButton({
+                        Hall.youth = Hall.youth.split(";").take(floors.size - 1).joinToString("") { "$it;" }
                         c.hallPrefs().edit().putString("youth", Hall.youth).apply()
-                    }, Modifier.fillMaxWidth(), label = { Text("ط${i + 1}: أرقام طاولات الشباب (الباقي عوائل)") })
+                        save(floors.dropLast(1))
+                    }) { Text("− حذف آخر طابق") }
                 }
-                Row {
-                    TextButton({ save(floors + "4 4 4 4") }) { Text("+ طابق") }
-                    if (floors.isNotEmpty()) TextButton({ save(floors.dropLast(1)) }) { Text("− حذف آخر طابق") }
+                if (manager && section == 1) {
+                    if (Hall.config.isEmpty()) Text("أضف طابقاً أولاً")
+                    else SetupCard("🗺️ ترتيب الخريطة") { MapEditor() }
                 }
             }
         }
-        Text(if (floorMode) "اضغط الطاولة الجاهزة لطلب ضيوف 🔔" else "اضغط الطاولة للتبديل: خضراء فارغة، حمراء مشغولة")
-        if (!floorMode) Text("متوسط مدة الجلوس: ${Hall.average()} دقيقة" + if (Hall.history.isEmpty()) " (تقديرية حتى تنتهي أول جلسة)" else "")
-        if (floorMode) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            (0..parse(config).size).forEach { n ->
-                FilterChip(myFloor == n, { myFloor = n; c.hallPrefs().edit().putInt("myFloor", n).apply() },
-                    { Text(if (n == 0) "كل الطوابق" else "طابق $n") })
-            }
+        return
+    }
+
+    // تأكيد قبل أي ضغطة تغيّر طاولة مشغولة، أو تطلب ضيوفاً من الطابق
+    var ask by remember { mutableStateOf<String?>(null) }
+    ask?.takeIf { it !in coming && (floorMode || it in busy) }?.let { key ->
+        val (f, t) = key.split("-")
+        val time = times[key]?.let { "\nمدة الجلوس: $it دقيقة" }.orEmpty()
+        AlertDialog(
+            onDismissRequest = { ask = null },
+            title = { Text("الطابق $f · طاولة $t") },
+            text = { Text(when {
+                !floorMode -> "تفريغ الطاولة؟$time"
+                key in busy -> "طلب ضيوف؟ ستتحول الطاولة من مشغولة إلى فارغة.$time"
+                else -> "طلب ضيوف لهذه الطاولة؟"
+            }) },
+            confirmButton = { TextButton({
+                if (floorMode) scope.launch { send(ip, "$code|CALL|$key")?.let { remote = it } }
+                else Hall.mark(c, key, false)
+                ask = null
+            }) { Text(if (floorMode) "🔔 اطلب" else "تفريغ", fontSize = if (floorMode) 22.sp else 14.sp) } },
+            dismissButton = { TextButton({ ask = null }) { Text("رجوع", fontSize = if (floorMode) 22.sp else 14.sp) } }
+        )
+    }
+
+    val visible = parse(config).flatMapIndexed { f, l -> if (mine(f + 1)) l.indices.map { "${f + 1}-${it + 1}" } else emptyList() }
+    val busyCount = visible.count { it in busy && it !in coming }
+    val comingCount = visible.count { it in coming }
+
+    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Text(if (!floorMode) "صالة المطعم" else if (remote == null) "⚠️ غير متصل" else if (selected == 0) "اختر طابقك" else "طابق $selected",
+                style = if (floorMode) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge)
+            TextButton({ setup = true }) { Text(if (floorMode) "⚙️" else "⚙️ إعداد الصالة", fontSize = if (floorMode) 24.sp else 14.sp) }
         }
-        shown.forEach { (key, number) ->
+        if (floorMode && floorCount > 0 && selected !in 1..floorCount)
+            Btn("اختر طابق هذا الجهاز", Coming, Modifier.fillMaxWidth()) { setup = true }
+        if (!floorMode) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Stat("فارغة", visible.size - busyCount - comingCount, Free, Modifier.weight(1f))
+            Stat("مشغولة", busyCount, Busy, Modifier.weight(1f))
+            Stat("قادم", comingCount, Coming, Modifier.weight(1f))
+        }
+        if (!floorMode && floorCount > 1) FloorChips(floorCount, selected) { hallFloor = it }
+        if (!floorMode) shown.forEach { (key, number) ->
             val (f, t) = key.split("-")
             Btn("🚶 دور $number قادم · ط$f طاولة $t", Coming, Modifier.fillMaxWidth()) { confirm = key }
         }
         parse(config).forEachIndexed { f, chairs ->
             if (!mine(f + 1)) return@forEachIndexed
-            Text("الطابق ${f + 1} · ${chairs.size} طاولات", style = MaterialTheme.typography.titleMedium)
-            (1..chairs.size).chunked(2).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { t ->
-                        val key = "${f + 1}-$t"
-                        val waiting = key in calling
-                        Btn((if (waiting) "🔔 " else "") + "$t · ${chairs[t - 1]}🪑" + (if (youth.none { it.isDigit() }) "" else if (Hall.isYouth(youth, f + 1, t)) " ش" else " ع") + (times[key]?.let { " · ⏱${it}د" } ?: ""), if (key in coming) Coming else if (key in busy) Busy else Free, Modifier.weight(1f)) {
-                            if (key in coming) confirm = key
-                            else if (floorMode) scope.launch { send(ip, "$code|CALL|$key")?.let { remote = it } }
-                            else Hall.mark(c, key, key !in Hall.busy)
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), shadowElevation = 4.dp) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("الطابق ${f + 1} · ${chairs.size} طاولات", style = MaterialTheme.typography.titleMedium)
+                    MapGrid(layout(map, f + 1, chairs), chairs) { id, cell ->
+                        val t = id.toIntOrNull()
+                        if (t == null) Marker(id, cell) else {
+                            val key = "${f + 1}-$t"
+                            val status = if (key in coming) "دور ${coming[key]}" else if (key in calling) "🔔 طلب"
+                                else if (key in busy) times[key]?.let { "⏱ ${it}د" } ?: "مشغولة" else "فارغة"
+                            val section = if (youth.none { it.isDigit() }) "" else if (Hall.isYouth(youth, f + 1, t)) "شباب " else "عوائل "
+                            TableShape(t, chairs[t - 1], status, section, if (key in coming) Coming else if (key in busy) Busy else Free, cell, floorMode) {
+                                if (key in coming) confirm = key
+                                else if (floorMode || key in Hall.busy) ask = key
+                                else Hall.mark(c, key, true)
+                            }
                         }
                     }
-                    repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
+        if (!floorMode) Text("متوسط مدة الجلوس: ${Hall.average()} دقيقة" + if (Hall.history.isEmpty()) " (تقديرية)" else "",
+            style = MaterialTheme.typography.bodySmall)
+    }
+    // أسفل الشاشة ليصل إليه الإبهام، والباقي يظهر برتقالياً على الخريطة
+    if (floorMode) shown.entries.take(2).forEach { (key, number) ->
+        val (f, t) = key.split("-")
+        Raised(Coming, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), onClick = { confirm = key }) {
+            Text("🚶 دور $number قادم", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("ط$f · طاولة $t · اضغط عند الجلوس", color = Color.White, fontSize = 16.sp)
+        }
+    }
+    }
+}
+
+// إدخال الطاولات باللمس: أضف حسب الحجم، ثم اضغط الطاولة لتعديلها
+@Composable
+private fun FloorEditor(f: Int) {
+    val c = LocalContext.current
+    var picked by remember { mutableStateOf<Int?>(null) }
+    val chairs = parse(Hall.config).getOrNull(f - 1) ?: return
+    val floorCount = rawFloors(Hall.config).size
+    val young = List(floorCount) { n -> Hall.youth.split(";").getOrElse(n) { "" }.split(" ").mapNotNull { it.toIntOrNull() }.toSet() }
+    val mine = young[f - 1]
+    fun saveChairs(list: List<Int>) {
+        Hall.config = rawFloors(Hall.config).toMutableList().also { it[f - 1] = list.joinToString(" ") }.joinToString("") { "$it;" }
+        c.hallPrefs().edit().putString("floors", Hall.config).apply()
+    }
+    fun saveYouth(set: Set<Int>) {
+        Hall.youth = young.toMutableList().also { it[f - 1] = set }.joinToString("") { it.sorted().joinToString(" ") + ";" }
+        c.hallPrefs().edit().putString("youth", Hall.youth).apply()
+    }
+
+    Text("أضف طاولة حسب عدد كراسيها:")
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(2, 4, 6, 8).forEach { n -> Btn("+ $n", Free, Modifier.weight(1f)) { saveChairs(chairs + n); picked = chairs.size + 1 } }
+    }
+    chairs.indices.chunked(4).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            row.forEach { i ->
+                val t = i + 1
+                TableShape(t, chairs[i], if (t in mine) "شباب" else "عوائل", "",
+                    if (picked == t) Coming else if (t in mine) Color(0xFF0369A1) else Color(0xFF7C3AED), Modifier.weight(1f)) { picked = t }
+            }
+            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+    val t = picked?.takeIf { it <= chairs.size } ?: return
+    Text("طاولة $t", style = MaterialTheme.typography.titleMedium)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        FilledTonalButton({ if (chairs[t - 1] > 1) saveChairs(chairs.toMutableList().also { it[t - 1]-- }) }) { Text("−", fontSize = 22.sp) }
+        Text("${chairs[t - 1]} كراسي", fontSize = 18.sp)
+        FilledTonalButton({ if (chairs[t - 1] < 20) saveChairs(chairs.toMutableList().also { it[t - 1]++ }) }) { Text("+", fontSize = 22.sp) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(t !in mine, { saveYouth(mine - t) }, { Text("عوائل") })
+        FilterChip(t in mine, { saveYouth(mine + t) }, { Text("شباب") })
+    }
+    // الحذف يغيّر أرقام ما بعدها، فلا يُسمح به وهي مستعملة
+    val inUse = (Hall.busy + Hall.coming.keys + Hall.calls).any { it.startsWith("$f-") && it.substringAfter("-").toInt() >= t }
+    if (inUse) Text("للحذف فرّغ هذه الطاولة وما بعدها أولاً", style = MaterialTheme.typography.bodySmall)
+    else TextButton({
+        saveYouth(mine.filter { it != t }.map { if (it > t) it - 1 else it }.toSet())
+        Hall.map = shiftMap(Hall.map, f, t)
+        c.hallPrefs().edit().putString("map", Hall.map).apply()
+        saveChairs(chairs.filterIndexed { i, _ -> i != t - 1 })
+        picked = null
+    }) { Text("🗑 حذف الطاولة") }
+}
+
+// بعد حذف طاولة تنزاح أرقام ما بعدها في الخريطة
+private fun shiftMap(map: String, floor: Int, removed: Int) = map.split(",").filter { it.isNotEmpty() }.mapNotNull { e ->
+    val id = e.substringAfter("-").substringBefore("=")
+    val n = id.toIntOrNull()
+    if (!e.startsWith("$floor-") || n == null || n < removed) e
+    else if (n == removed) null else "$floor-${n - 1}=${e.substringAfter("=")}"
+}.joinToString(",")
+
+@Composable
+private fun SetupCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), shadowElevation = 4.dp) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun FloorChips(count: Int, selected: Int, all: Boolean = true, pick: (Int) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ((if (all) 0 else 1)..count).forEach { n -> FilterChip(selected == n, { pick(n) }, { Text(if (n == 0) "كل الطوابق" else "طابق $n") }) }
+    }
+}
+
+// سطح مجسم: حافة سفلية داكنة وتدرج علوي فاتح، ويهبط عند الضغط
+@Composable
+private fun Raised(color: Color, modifier: Modifier, shape: Shape = RoundedCornerShape(16.dp), onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val press = if (onClick == null) Modifier else Modifier.clickable(source, LocalIndication.current, onClick = onClick)
+    Box(modifier.padding(top = if (pressed) 4.dp else 0.dp).shadow(if (pressed) 1.dp else 6.dp, shape).clip(shape)
+        .background(lerp(color, Color.Black, .35f)).then(press).padding(bottom = if (pressed) 1.dp else 5.dp)) {
+        Column(Modifier.fillMaxWidth().clip(shape).background(Brush.verticalGradient(listOf(lerp(color, Color.White, .18f), color)))
+            .padding(vertical = 8.dp, horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, content = content)
+    }
+}
+
+@Composable
+private fun Stat(label: String, count: Int, color: Color, modifier: Modifier) = Raised(color, modifier) {
+    Text("$count", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+    Text(label, color = Color.White, fontSize = 12.sp)
+}
+
+private const val COLS = 4
+private fun span(id: String, chairs: List<Int>) = if ((id.toIntOrNull()?.let { chairs.getOrNull(it - 1) } ?: 0) >= 6) 2 else 1
+
+// أماكن عناصر الطابق: المحفوظة أولاً، ثم توضع بقية الطاولات في أول خانة فارغة
+private fun layout(map: String, floor: Int, chairs: List<Int>): Map<String, Int> {
+    val result = mutableMapOf<String, Int>()
+    val used = mutableSetOf<Int>()
+    fun put(id: String, cell: Int): Boolean {
+        val cells = cell until cell + span(id, chairs)
+        if (cell % COLS + span(id, chairs) > COLS || cells.any { it in used }) return false
+        used.addAll(cells); result[id] = cell
+        return true
+    }
+    map.split(",").filter { it.startsWith("$floor-") && "=" in it }.forEach {
+        val id = it.substringAfter("-").substringBefore("=")
+        val n = id.toIntOrNull()
+        if (n == null || n in 1..chairs.size) put(id, it.substringAfter("=").toInt())
+    }
+    (1..chairs.size).map { "$it" }.filter { it !in result }.forEach { id -> var cell = 0; while (!put(id, cell)) cell++ }
+    return result
+}
+
+@Composable
+private fun MapGrid(items: Map<String, Int>, chairs: List<Int>, onEmpty: ((Int) -> Unit)? = null, item: @Composable (String, Modifier) -> Unit) {
+    val last = items.entries.maxOfOrNull { it.value } ?: 0
+    val rows = last / COLS + if (onEmpty == null) 1 else 3 // صفان فارغان للترتيب
+    repeat(rows) { r ->
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            var col = 0
+            while (col < COLS) {
+                val cell = r * COLS + col
+                val id = items.entries.firstOrNull { it.value == cell }?.key
+                if (id != null) {
+                    val w = span(id, chairs)
+                    item(id, Modifier.weight(w.toFloat())); col += w
+                } else {
+                    Box(Modifier.weight(1f).height(if (onEmpty == null) 76.dp else 56.dp)
+                        .then(if (onEmpty == null) Modifier else Modifier.clip(RoundedCornerShape(10.dp))
+                            .background(Color.Gray.copy(alpha = .15f)).clickable { onEmpty(cell) }))
+                    col++
+                }
+            }
+        }
+    }
+}
+
+// دائرية لكرسيين، مربعة حتى خمسة، وعريضة من ستة فأكثر
+@Composable
+private fun TableShape(number: Int, chairs: Int, status: String, section: String, color: Color, modifier: Modifier, big: Boolean = false, onClick: () -> Unit) {
+    Box(modifier.heightIn(min = if (big) 100.dp else 84.dp), contentAlignment = Alignment.Center) {
+        val size = if (chairs >= 6) Modifier.fillMaxWidth() else Modifier.widthIn(max = if (big) 96.dp else 80.dp).fillMaxWidth()
+        Box(size.drawBehind { drawChairs(chairs, color) }.padding(8.dp)) {
+        Raised(color, Modifier.fillMaxWidth(), if (chairs <= 2) CircleShape else RoundedCornerShape(12.dp), onClick) {
+            Text("$number", color = Color.White, fontSize = if (big) 32.sp else 20.sp, fontWeight = FontWeight.Bold)
+            Text(status, color = Color.White, fontSize = if (big) 15.sp else 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            if (!big && section.isNotEmpty()) Text(section.trim(), color = Color.White, fontSize = 10.sp, maxLines = 1)
+        }
+        }
+    }
+}
+
+// كرسيان على الجانبين، وحتى خمسة على الجهات الأربع، وأكثر من ذلك نصف فوق ونصف تحت
+private fun DrawScope.drawChairs(count: Int, color: Color) {
+    val thick = 6.dp.toPx()
+    val long = 18.dp.toPx()
+    fun chair(x: Float, y: Float, w: Float, h: Float) =
+        drawRoundRect(color, Offset(x, y), Size(w, h), CornerRadius(thick / 2))
+    fun row(n: Int, y: Float) {
+        val slot = size.width / n
+        val w = minOf(long, slot * .7f)
+        repeat(n) { chair(slot * it + (slot - w) / 2, y, w, thick) }
+    }
+    fun side(x: Float) = chair(x, (size.height - long) / 2, thick, long)
+    if (count <= 2) {
+        side(0f)
+        if (count == 2) side(size.width - thick)
+    } else if (count <= 5) {
+        row(if (count == 5) 2 else 1, 0f)
+        row(1, size.height - thick)
+        side(0f)
+        if (count >= 4) side(size.width - thick)
+    } else {
+        row((count + 1) / 2, 0f)
+        row(count / 2, size.height - thick)
+    }
+}
+
+@Composable
+private fun Marker(id: String, modifier: Modifier, selected: Boolean = false, onClick: (() -> Unit)? = null) {
+    Box(modifier.height(56.dp).clip(RoundedCornerShape(8.dp))
+        .background(if (id == "D") Color(0xFF92400E) else Color(0xFF0369A1))
+        .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick)), contentAlignment = Alignment.Center) {
+        Text((if (selected) "✋ " else "") + if (id == "D") "🚪 مدخل" else "🪟 شباك", color = Color.White, fontSize = 11.sp)
+    }
+}
+
+// ترتيب الخريطة: اضغط عنصراً ثم خانة فارغة لنقله
+@Composable
+private fun MapEditor() {
+    val c = LocalContext.current
+    val floors = parse(Hall.config)
+    if (floors.isEmpty()) return
+    var floor by remember { mutableIntStateOf(1) }
+    var picked by remember { mutableStateOf<String?>(null) }
+    val f = floor.coerceAtMost(floors.size)
+    val chairs = floors[f - 1]
+    val items = layout(Hall.map, f, chairs)
+    fun save(new: Map<String, Int>) {
+        val others = Hall.map.split(",").filter { it.isNotEmpty() && !it.startsWith("$f-") }
+        Hall.map = (others + new.map { "$f-${it.key}=${it.value}" }).joinToString(",")
+        c.hallPrefs().edit().putString("map", Hall.map).apply()
+    }
+    fun add(id: String) {
+        var cell = 0
+        while (items.any { cell in it.value until it.value + span(it.key, chairs) }) cell++
+        save(items + (id to cell))
+    }
+    Text("اضغط عنصراً ثم خانة فارغة")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        (1..floors.size).forEach { n -> FilterChip(f == n, { floor = n; picked = null }, { Text("طابق $n") }) }
+    }
+    Row {
+        TextButton({ if ("D" !in items) add("D") }) { Text("+ مدخل") }
+        TextButton({ add("W${(1..99).first { "W$it" !in items }}") }) { Text("+ شباك") }
+        picked?.takeIf { it.toIntOrNull() == null }?.let { id -> TextButton({ save(items - id); picked = null }) { Text("حذف المحدد") } }
+    }
+    MapGrid(items, chairs, onEmpty = { cell ->
+        picked?.let { id ->
+            val width = span(id, chairs)
+            val free = cell % COLS + width <= COLS && (items - id).none { (other, at) ->
+                cell < at + span(other, chairs) && at < cell + width }
+            if (free) { save(items + (id to cell)); picked = null }
+        }
+    }) { id, cell ->
+        val t = id.toIntOrNull()
+        if (t == null) Marker(id, cell, picked == id) { picked = id }
+        else TableShape(t, chairs[t - 1], if (picked == id) "✋ محددة" else "", "", Color(0xFF475569), cell) { picked = id }
     }
 }
 
@@ -342,7 +693,7 @@ class AlertService : Service() {
             Notification.Builder(this, channel)
         } else Notification.Builder(this).setPriority(if (channel == "نداء") Notification.PRIORITY_HIGH else Notification.PRIORITY_LOW)
             .setVibrate(if (channel == "نداء") longArrayOf(0, 500, 300, 500) else null)
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
         return b.setSmallIcon(android.R.drawable.ic_popup_reminder).setContentTitle(title).setContentIntent(open).setAutoCancel(true).build()
     }
 
@@ -364,7 +715,7 @@ class AlertService : Service() {
                 if (prefs.getBoolean("floorMode", false)) {
                     val mine = prefs.getInt("myFloor", 0)
                     val reply = send(prefs.getString("hostIp", "")!!, "${prefs.getString("hostCode", "")}|GET|-")
-                    now = reply?.getOrNull(4)?.split(",")?.filter { "=" in it && (mine == 0 || it.startsWith("$mine-")) }?.toSet()
+                    now = reply?.getOrNull(4)?.split(",")?.filter { "=" in it && it.startsWith("$mine-") }?.toSet()
                 } else {
                     Hall.start(this@AlertService)
                     now = Hall.calls.toSet()

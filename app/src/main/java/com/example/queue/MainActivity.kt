@@ -121,7 +121,8 @@ class MainActivity : ComponentActivity() {
                             else listOf(Color(0xFFE4D7FF), Color(0xFFFCE0EC))
                         Surface(Modifier.fillMaxSize().background(Brush.verticalGradient(back)),
                             color = Color.Transparent, contentColor = colors.onBackground) {
-                            if (splash) Splash { splash = false } else Gate()
+                            var chosen by rememberSaveable { mutableStateOf(false) }
+                            if (splash) Splash { splash = false } else if (!chosen) ModePicker { chosen = true } else Gate()
                         }
                     }
                 }
@@ -249,7 +250,9 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
     val reserved by remember { vm.reserved }.collectAsStateWithLifecycle(emptyList())
     // عند حلول وقت الحجز يدخل الطابور أولاً (يعمل والتطبيق مفتوح)
     LaunchedEffect(Unit) { while (true) { vm.activateDue(); delay(5000) } }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val start = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+    // الجهاز الفرعي يفتح على تبويب الطاولات مباشرة
+    var tab by rememberSaveable { mutableIntStateOf(if (start.getBoolean("floorMode", false)) 4 else 0) }
     // النطق من أي تبويب عند نداء زبون جديد
     val speak = rememberSpeaker()
     val latest = list.filter { it.status == Status.CALLED }.maxByOrNull { it.calledAt ?: 0 }
@@ -266,6 +269,14 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
         if (android.os.Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(service) else ctx.startService(service)
     }
     TableAlert(vm, list)
+    // الجهاز الفرعي: الطاولات فقط بلا تبويبات
+    if (ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).getBoolean("floorMode", false)) {
+        Column(Modifier.safeDrawingPadding()) {
+            TextButton(logout) { Text("خروج") }
+            Tables(manager = false)
+        }
+        return
+    }
     Scaffold(
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
