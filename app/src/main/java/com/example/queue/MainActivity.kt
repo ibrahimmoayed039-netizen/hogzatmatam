@@ -296,7 +296,7 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
         }
     ) { pad ->
         Column(Modifier.padding(pad)) {
-            Header(list, logout)
+            Header(list, logout, compact = tab == 4)
             when (tab) {
                 0 -> Register(vm, list)
                 1 -> Queue(vm, list)
@@ -311,7 +311,7 @@ fun App(manager: Boolean, logout: () -> Unit, vm: QueueViewModel = viewModel()) 
 
 // في الوضع الأفقي يصبح العنوان سطراً واحداً حتى لا يأكل الشاشة
 @Composable
-fun Header(list: List<Ticket>, logout: () -> Unit) {
+fun Header(list: List<Ticket>, logout: () -> Unit, compact: Boolean = false) {
     val context = LocalContext.current
     val toggle = {
         NIGHT = !NIGHT
@@ -327,7 +327,14 @@ fun Header(list: List<Ticket>, logout: () -> Unit) {
     val counts = "بالانتظار: ${list.count { it.status == Status.WAITING }}   •   تم نداؤهم: ${list.count { it.status == Status.CALLED }}"
     val box = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (wide) 4.dp else 12.dp)
         .shadow(10.dp, Round).clip(Round).background(Brush.horizontalGradient(listOf(Primary, GradientEnd)))
-    if (wide) Row(box.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically,
+    if (compact) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(Round)
+        .background(Brush.horizontalGradient(listOf(Primary, GradientEnd))).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(RESTAURANT.ifBlank { "طابور المطعم" }, Modifier.weight(1f), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        TextButton(zoom) { Text("🔠") }
+        TextButton(toggle) { Text(if (NIGHT) "☀️" else "🌙") }
+        TextButton(logout) { Text("🔒") }
+    } else if (wide) Row(box.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween) {
         Text(RESTAURANT.ifBlank { "طابور المطعم" }, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(counts, color = Color.White)
@@ -436,6 +443,8 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
     }
 }
 
+private const val OLD_TICKET = 4 * 60 * 60 * 1000L
+
 @Composable
 fun Queue(vm: QueueViewModel, list: List<Ticket>) {
     val reserved by remember { vm.reserved }.collectAsStateWithLifecycle(emptyList())
@@ -445,6 +454,18 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
     val now by produceState(System.currentTimeMillis()) {
         while (true) { delay(1000); value = System.currentTimeMillis() }
     }
+    // دور مضى عليه أكثر من 4 ساعات؛ لا يُلغى إلا بتأكيد
+    val old = list.filter { now - maxOf(it.createdAt, it.reservedFor) > OLD_TICKET }
+    var clearOld by remember { mutableStateOf(false) }
+    if (clearOld && old.isNotEmpty()) AlertDialog(
+        onDismissRequest = { clearOld = false },
+        title = { Text("إلغاء الأدوار القديمة؟") },
+        text = { Text("سيتم إلغاء الأدوار: " + old.joinToString("، ") { "${it.number}" }) },
+        confirmButton = { TextButton({
+            old.forEach { Hall.unbook(context, it.id); vm.update(it.copy(status = Status.CANCELLED)) }
+            clearOld = false
+        }) { Text("إلغاؤها") } },
+        dismissButton = { TextButton({ clearOld = false }) { Text("رجوع") } })
     val free = seats.toIntOrNull()
     val section = list.filter { it.family == family }
     val shown = if (free == null) section else
@@ -474,6 +495,9 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
     }
     LazyVerticalGrid(GridCells.Adaptive(340.dp), contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (old.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+            Btn("⚠️ ${old.size} أدوار قديمة · إلغاؤها", Color(0xFFB45309), Modifier.fillMaxWidth()) { clearOld = true }
+        }
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(true to "👨‍👩‍👧 العوائل", false to "🧑 الشباب").forEach { (type, name) ->
@@ -515,6 +539,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                         Text(t.phone, color = Muted, fontSize = 13.sp)
                         if (t.reservedFor > 0) Text("🗓 حجز ${reservedText(t.reservedFor)}", color = Accent, fontWeight = FontWeight.Bold)
                         Text("🕒 سُجّل ${clock(t.createdAt)} • ${waited(now - t.createdAt)}", color = Muted, fontSize = 12.sp)
+                        if (now - maxOf(t.createdAt, t.reservedFor) > OLD_TICKET) Text("⚠️ دور قديم", color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         t.calledAt?.let {
                             val left = (it + GRACE_MINUTES * 60_000 - now) / 1000
                             Text(if (left > 0) "⏱ %d:%02d".format(left / 60, left % 60) else "انتهت المهلة", color = Accent)

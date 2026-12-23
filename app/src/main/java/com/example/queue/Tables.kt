@@ -115,7 +115,10 @@ object Hall {
     var history by mutableStateOf(listOf<Int>())       // آخر 30 مدة جلوس بالدقائق
 
     fun minutes(key: String) = since[key]?.let { ((System.currentTimeMillis() - it) / 60000).toInt() }
-    fun average() = if (history.isEmpty()) 45 else history.average().toInt()
+    var fixedAvg by mutableStateOf(0) // دقائق يحددها المدير، و0 يعني الحساب التلقائي
+    fun setAverage(c: Context, minutes: Int) { fixedAvg = minutes; c.hallPrefs().edit().putInt("fixedAvg", minutes).apply() }
+    fun resetHistory(c: Context) { history = emptyList(); c.hallPrefs().edit().putString("history", "").apply() }
+    fun average() = if (fixedAvg > 0) fixedAvg else if (history.isEmpty()) 45 else history.average().toInt()
 
     // الانتظار المتوقع لزبون جديد: يوزع المنتظرين قبله على أقرب طاولة تناسبهم
     // later: حجوزات بلا طاولة محددة (بعد كم دقيقة، العدد، عوائل)
@@ -166,6 +169,7 @@ object Hall {
             .associate { it[0].toLong() to (it[1] to it[2].toLong()) }
         assigned = c.hallPrefs().getString("assigned", "")!!.split(",").filter { "=" in it }
             .associate { it.substringBefore("=").toInt() to it.substringAfter("=").toLong() }
+        fixedAvg = c.hallPrefs().getInt("fixedAvg", 0)
         history = c.hallPrefs().getString("history", "")!!.split(",").mapNotNull { it.toIntOrNull() }
     }
     fun mark(c: Context, key: String, full: Boolean) {
@@ -469,6 +473,7 @@ fun Tables(manager: Boolean) {
                     parse(Hall.config).forEachIndexed { i, chairs ->
                         SetupCard("الطابق ${i + 1} · ${chairs.size} طاولات · ${chairs.sum()} كرسي") { FloorEditor(i + 1) }
                     }
+                    AverageCard()
                     Btn("+ إضافة طابق", Free, Modifier.fillMaxWidth()) { save(floors + "4 4 4 4") }
                     if (floors.isNotEmpty()) TextButton({
                         Hall.youth = Hall.youth.split(";").take(floors.size - 1).joinToString("") { "$it;" }
@@ -571,7 +576,7 @@ fun Tables(manager: Boolean) {
                 }
             }
         }
-        if (!floorMode) Text("متوسط مدة الجلوس: ${Hall.average()} دقيقة" + if (Hall.history.isEmpty()) " (تقديرية)" else "",
+        if (!floorMode) Text("متوسط مدة الجلوس: ${Hall.average()} دقيقة" + if (Hall.fixedAvg > 0) " (يدوي)" else if (Hall.history.isEmpty()) " (تقديرية)" else "",
             style = MaterialTheme.typography.bodySmall)
     }
     // أسفل الشاشة ليصل إليه الإبهام، والباقي يظهر برتقالياً على الخريطة
@@ -647,6 +652,33 @@ private fun shiftMap(map: String, floor: Int, removed: Int) = map.split(",").fil
     if (!e.startsWith("$floor-") || n == null || n < removed) e
     else if (n == removed) null else "$floor-${n - 1}=${e.substringAfter("=")}"
 }.joinToString(",")
+
+// مدة الجلوس التي يُبنى عليها وقت الانتظار
+@Composable
+private fun AverageCard() {
+    val c = LocalContext.current
+    var confirmReset by remember { mutableStateOf(false) }
+    if (confirmReset) AlertDialog(
+        onDismissRequest = { confirmReset = false },
+        title = { Text("تصفير سجل الجلوس؟") },
+        text = { Text("تُحذف المدد المسجلة، ويعود المتوسط 45 دقيقة حتى تتجمع جلسات جديدة.") },
+        confirmButton = { TextButton({ Hall.resetHistory(c); confirmReset = false }) { Text("تصفير") } },
+        dismissButton = { TextButton({ confirmReset = false }) { Text("رجوع") } })
+    SetupCard("⏱ مدة الجلوس: ${Hall.average()} دقيقة") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(Hall.fixedAvg == 0, { Hall.setAverage(c, 0) }, { Text("تلقائي") })
+            FilterChip(Hall.fixedAvg > 0, { if (Hall.fixedAvg == 0) Hall.setAverage(c, 45) }, { Text("يدوي") })
+        }
+        if (Hall.fixedAvg > 0) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FilledTonalButton({ Hall.setAverage(c, maxOf(Hall.fixedAvg - 5, 10)) }) { Text("−", fontSize = 22.sp) }
+            Text("${Hall.fixedAvg} دقيقة", fontSize = 18.sp)
+            FilledTonalButton({ Hall.setAverage(c, minOf(Hall.fixedAvg + 5, 240)) }) { Text("+", fontSize = 22.sp) }
+        } else {
+            Text("محسوب من ${Hall.history.size} جلسة")
+            if (Hall.history.isNotEmpty()) TextButton({ confirmReset = true }) { Text("تصفير السجل") }
+        }
+    }
+}
 
 @Composable
 private fun SetupCard(title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -741,6 +773,8 @@ private fun TableShape(number: Int, chairs: Int, status: String, section: String
         Raised(color, Modifier.fillMaxWidth(), if (chairs <= 2) CircleShape else RoundedCornerShape(12.dp), onClick) {
             Text("$number", color = Color.White, fontSize = if (big) 32.sp else 20.sp, fontWeight = FontWeight.Bold)
             Text(status, color = Color.White, fontSize = if (big) 15.sp else 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(when (chairs) { 1 -> "كرسي"; 2 -> "كرسيان"; in 3..10 -> "$chairs كراسي"; else -> "$chairs كرسي" },
+                color = Color.White, fontSize = if (big) 14.sp else 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             if (!big && section.isNotEmpty()) Text(section.trim(), color = Color.White, fontSize = 10.sp, maxLines = 1)
         }
         }
