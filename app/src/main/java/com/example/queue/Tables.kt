@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import java.net.*
 
 private const val PORT = 8765
@@ -100,6 +101,36 @@ object Hall {
     private fun saveComing(c: Context) = c.hallPrefs().edit()
         .putString("coming", coming.entries.joinToString(",") { "${it.key}=${it.value}" }).apply()
     var assigned = mapOf<Int, Long>() // رقم الدور -> وقت تحديد طاولته
+    var joined by mutableStateOf(setOf<String>()) // طاولتان مدمجتان "1-2+1-3"
+    private fun saveJoined(c: Context, new: Set<String>) { joined = new; c.hallPrefs().edit().putStringSet("joined", new).apply() }
+    fun partner(key: String): String? = joined.map { it.split("+") }.firstOrNull { key in it }?.firstOrNull { it != key }
+    // أزواج فارغة متجاورة في الخريطة تكفي العدد معاً، الأقل كراسي أولاً
+    fun pairs(people: Int, family: Boolean, forId: Long): List<Triple<String, String, Int>> {
+        val open = free(1, family, forId).toMap()
+        return parse(config).flatMapIndexed { f, chairs ->
+            val cells = layout(map, f + 1, chairs)
+            fun touch(a: String, b: String): Boolean {
+                val x = cells.getValue(a); val y = cells.getValue(b)
+                val xs = x % COLS until x % COLS + span(a, chairs); val ys = y % COLS until y % COLS + span(b, chairs)
+                return if (x / COLS == y / COLS) xs.last + 1 == ys.first || ys.last + 1 == xs.first
+                    else kotlin.math.abs(x / COLS - y / COLS) == 1 && xs.any { it in ys }
+            }
+            chairs.indices.flatMap { i -> (i + 1 until chairs.size).mapNotNull { j ->
+                val a = "${f + 1}-${i + 1}"; val b = "${f + 1}-${j + 1}"
+                val total = chairs[i] + chairs[j]
+                if (a in open && b in open && total >= people && touch("${i + 1}", "${j + 1}")) Triple(a, b, total) else null
+            } }
+        }.sortedBy { it.third }
+    }
+    fun assign(c: Context, key: String, number: Int, second: String) {
+        if (key in busy) mark(c, key, false)
+        if (second in busy) mark(c, second, false)
+        saveJoined(c, joined + "$key+$second")
+        assigned = assigned + (number to System.currentTimeMillis())
+        c.hallPrefs().edit().putString("assigned", assigned.entries.joinToString(",") { "${it.key}=${it.value}" }).apply()
+        listOf(key, second).forEach { ready(c, it); calls.remove(it); coming = coming + (it to number) }
+        saveComing(c)
+    }
     fun assign(c: Context, key: String, number: Int) {
         assigned = assigned + (number to System.currentTimeMillis())
         c.hallPrefs().edit().putString("assigned", assigned.entries.joinToString(",") { "${it.key}=${it.value}" }).apply()
@@ -169,15 +200,25 @@ object Hall {
             .associate { it[0].toLong() to (it[1] to it[2].toLong()) }
         assigned = c.hallPrefs().getString("assigned", "")!!.split(",").filter { "=" in it }
             .associate { it.substringBefore("=").toInt() to it.substringAfter("=").toLong() }
+        joined = c.hallPrefs().getStringSet("joined", emptySet())!!.toSet()
         fixedAvg = c.hallPrefs().getInt("fixedAvg", 0)
         history = c.hallPrefs().getString("history", "")!!.split(",").mapNotNull { it.toIntOrNull() }
     }
+    // المدمجتان تتغيران معاً، وتُحسب الجلسة مرة واحدة، وينفك الدمج عند التفريغ
     fun mark(c: Context, key: String, full: Boolean) {
+        val other = partner(key)
+        markOne(c, key, full, true)
+        if (other != null) {
+            markOne(c, other, full, false)
+            if (!full) saveJoined(c, joined.filterNot { key in it.split("+") }.toSet())
+        }
+    }
+    private fun markOne(c: Context, key: String, full: Boolean, record: Boolean) {
         if (key in coming) { coming = coming - key; saveComing(c) }
         if (full && key !in busy) since = since + (key to System.currentTimeMillis())
         if (!full) {
             // الضغطات الخاطئة (أقل من 3 دقائق) والمنسية (أكثر من 5 ساعات) لا تدخل المتوسط
-            minutes(key)?.let { if (it in 3..300) history = (history + it).takeLast(30) }
+            minutes(key)?.let { if (record && it in 3..300) history = (history + it).takeLast(30) }
             since = since - key
         }
         // وصل صاحب الحجز
@@ -204,6 +245,10 @@ object Hall {
                     k.soTimeout = 3000
                     val p = k.getInputStream().bufferedReader().readLine().orEmpty().split("|")
                     if (p.size == 3 && p[0] == code(app)) {
+                        // المنتظرون من قاعدة البيانات مباشرة: رقم الدور=العدد=عائلة(1)، بلا أسماء أو هواتف
+                        val waiting = runBlocking { AppDb.get(app).dao().active().first() }
+                            .filter { it.status == Status.WAITING && it.number !in coming.values }
+                            .joinToString(",") { "${it.number}=${it.people}=${if (it.family) 1 else 0}" }
                         main.post {
                             if (p[1] == "CALL" && p[2] !in calls && p[2] !in coming) {
                                 if (p[2] in busy) mark(app, p[2], false)
@@ -215,7 +260,7 @@ object Hall {
                             if (p[1] == "PREP" && p[2] in busy) mark(app, p[2], false)
                             if (p[1] == "READY") ready(app, p[2])
                         }
-                        k.getOutputStream().write("$config|${busy.joinToString(",")}|${calls.joinToString(",")}|${since.keys.joinToString(",") { "$it=${minutes(it)}" }}|${coming.entries.joinToString(",") { "${it.key}=${it.value}" }}|$youth|$map|${prep.joinToString(",")}|${booked.values.map { it.first }.distinct().mapNotNull { k -> booking(k)?.let { "$k=${minutesTo(it.value.second)}" } }.joinToString(",")}\n".toByteArray())
+                        k.getOutputStream().write("$config|${busy.joinToString(",")}|${calls.joinToString(",")}|${since.keys.joinToString(",") { "$it=${minutes(it)}" }}|${coming.entries.joinToString(",") { "${it.key}=${it.value}" }}|$youth|$map|${prep.joinToString(",")}|${booked.values.map { it.first }.distinct().mapNotNull { k -> booking(k)?.let { "$k=${minutesTo(it.value.second)}" } }.joinToString(",")}|$waiting\n".toByteArray())
                     }
                 }
             }
@@ -299,10 +344,11 @@ fun TableAlert(vm: QueueViewModel, list: List<Ticket>) {
 @Composable
 private fun SeatPicker(vm: QueueViewModel, ticket: Ticket) {
     val c = LocalContext.current
-    fun enter(key: String?) {
+    fun enter(key: String?, second: String? = null) {
         Hall.unbook(c, ticket.id)
         vm.update(ticket.copy(status = Status.SEATED))
-        if (key != null) Hall.assign(c, key, ticket.number)
+        if (key != null && second != null) Hall.assign(c, key, ticket.number, second)
+        else if (key != null) Hall.assign(c, key, ticket.number)
         Hall.seating = null
     }
     val free = Hall.free(ticket.people, ticket.family, ticket.id)
@@ -311,7 +357,14 @@ private fun SeatPicker(vm: QueueViewModel, ticket: Ticket) {
         title = { Text("طاولة الدور ${ticket.number} (${ticket.people} أشخاص)") },
         text = {
             Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                if (free.isEmpty()) Text("لا توجد طاولة فارغة تناسب العدد")
+                if (free.isEmpty()) {
+                    val pairs = Hall.pairs(ticket.people, ticket.family, ticket.id)
+                    Text(if (pairs.isEmpty()) "لا توجد طاولة فارغة تناسب العدد" else "لا توجد طاولة واحدة تكفي. يمكن دمج:")
+                    pairs.forEach { (a, b, chairs) ->
+                        val (f, t) = a.split("-")
+                        TextButton({ enter(a, b) }) { Text("الطابق $f · طاولة $t + ${b.substringAfter("-")} · $chairs كراسي") }
+                    }
+                }
                 free.forEach { (key, chairs) ->
                     val (f, t) = key.split("-")
                     TextButton({ enter(key) }) { Text("الطابق $f · طاولة $t · $chairs كراسي") }
@@ -505,7 +558,7 @@ fun Tables(manager: Boolean) {
             title = { Text("الطابق $f · طاولة $t") },
             text = { Text(when {
                 key in prep -> "انتهى التحضير والطاولة جاهزة؟"
-                key in busy -> "الطاولة مشغولة.$time"
+                key in busy -> "الطاولة مشغولة.$time" + (if (floorMode) "" else Hall.partner(key)?.let { " مدمجة مع طاولة ${it.substringAfter("-")}." }.orEmpty())
                 else -> "الطاولة فارغة.$time"
             }) },
             confirmButton = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -539,6 +592,25 @@ fun Tables(manager: Boolean) {
             Column(Modifier.padding(14.dp)) {
                 Text("⚠️ انقطع الاتصال بالاستقبال", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text("البيانات المعروضة قديمة. تأكد من الواي فاي ومن تشغيل جهاز الاستقبال.", color = Color.White, fontSize = 16.sp)
+            }
+        }
+        // الفرعي: مربع صغير بالمنتظرين في الاستقبال، بترتيب الطابور
+        if (floorMode && !offline) {
+            val waiting = remote?.getOrNull(9).orEmpty().split(",").map { it.split("=") }.filter { it.size == 3 }
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), shadowElevation = 4.dp) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("⏳ المنتظرون (${waiting.size})", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    if (waiting.isEmpty()) Text("لا يوجد منتظرون", fontSize = 15.sp)
+                    else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        waiting.forEach { (number, people, family) ->
+                            Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Coming).padding(horizontal = 10.dp, vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("دور $number", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text("$people أفراد · ${if (family == "1") "عائلة" else "شباب"}", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
             }
         }
         if (floorMode && floorCount > 0 && selected !in 1..floorCount)

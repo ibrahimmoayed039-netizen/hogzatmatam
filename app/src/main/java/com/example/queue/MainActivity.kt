@@ -454,6 +454,9 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
     val now by produceState(System.currentTimeMillis()) {
         while (true) { delay(1000); value = System.currentTimeMillis() }
     }
+    // الطاولة المحددة لهذا الدور (إن وُجدت)، وتحريرها إذا أُلغي الدور أو تأخر
+    fun tableOf(t: Ticket) = Hall.coming.entries.firstOrNull { it.value == t.number }?.key
+    fun release(t: Ticket) { tableOf(t)?.let { Hall.mark(context, it, false) } }
     // دور مضى عليه أكثر من 4 ساعات؛ لا يُلغى إلا بتأكيد
     val old = list.filter { now - maxOf(it.createdAt, it.reservedFor) > OLD_TICKET }
     var clearOld by remember { mutableStateOf(false) }
@@ -462,7 +465,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
         title = { Text("إلغاء الأدوار القديمة؟") },
         text = { Text("سيتم إلغاء الأدوار: " + old.joinToString("، ") { "${it.number}" }) },
         confirmButton = { TextButton({
-            old.forEach { Hall.unbook(context, it.id); vm.update(it.copy(status = Status.CANCELLED)) }
+            old.forEach { release(it); Hall.unbook(context, it.id); vm.update(it.copy(status = Status.CANCELLED)) }
             clearOld = false
         }) { Text("إلغاؤها") } },
         dismissButton = { TextButton({ clearOld = false }) { Text("رجوع") } })
@@ -493,6 +496,38 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
             },
             dismissButton = { TextButton({ editing = null }) { Text("إلغاء") } })
     }
+    var picked by remember { mutableStateOf<Pair<String, Int>?>(null) } // طاولة فارغة ضُغط عليها: (طاولة، كراسي)
+    picked?.let { (key, chairs) ->
+        val (f, table) = key.split("-")
+        // أول منتظر يناسبها في القسم المعروض، بشرط أن تبقى الطاولة فارغة
+        val next = if (Hall.free(1, family).none { it.first == key }) null else
+            list.firstOrNull { it.family == family && it.status == Status.WAITING && it.people <= chairs && it.number !in Hall.coming.values }
+        fun call(send: (Ticket) -> Unit) {
+            next?.let {
+                val called = it.copy(status = Status.CALLED, calledAt = System.currentTimeMillis())
+                vm.update(called)
+                Hall.assign(context, key, it.number)
+                send(called)
+            }
+            seats = ""
+            picked = null
+        }
+        AlertDialog(
+            onDismissRequest = { picked = null },
+            title = { Text("الطابق $f · طاولة $table ($chairs كراسي)") },
+            text = {
+                Text(if (next == null) "لا يوجد منتظر يناسبها"
+                    else "التالي: دور ${next.number} ${next.name} (${next.people} أفراد)")
+            },
+            confirmButton = {
+                if (next != null) Row {
+                    TextButton({ call {} }) { Text("📢 نادِه") }
+                    TextButton({ call { context.whatsapp(it) } }) { Text("واتساب") }
+                    TextButton({ call { context.sms(it) } }) { Text("SMS") }
+                }
+            },
+            dismissButton = { TextButton({ picked = null }) { Text("إلغاء") } })
+    }
     LazyVerticalGrid(GridCells.Adaptive(340.dp), contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         if (old.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -512,6 +547,26 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Panel {
                 NumberField(seats, "طاولة فرغت؟ أدخل عدد مقاعدها") { seats = it }
+            }
+        }
+        // مربع صغير بالطاولات الفارغة المناسبة للقسم المختار؛ الضغط على طاولة يقترح أول منتظر يناسبها
+        if (Hall.config.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+            now.let { } // يتحدّث مع الوقت لأن الحجز القريب يُخرج الطاولة من الفارغة
+            val empty = Hall.free(1, family).sortedBy { (key, _) -> key.split("-").let { it[0].toInt() * 1000 + it[1].toInt() } }
+            val floors = Hall.config.count { it == ';' }
+            Panel(small = true) {
+                Text("🟢 الطاولات الفارغة (${empty.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                if (empty.isEmpty()) Text("لا توجد طاولة فارغة", color = Muted, fontSize = 13.sp)
+                else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    empty.forEach { (key, chairs) ->
+                        val (f, t) = key.split("-")
+                        Column(Modifier.clip(Round).background(Green).clickable { picked = key to chairs }
+                            .padding(horizontal = 10.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(if (floors > 1) "ط$f · $t" else t, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("$chairs كراسي", color = Color.White, fontSize = 11.sp)
+                        }
+                    }
+                }
             }
         }
         if (shown.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -537,6 +592,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                         if (t.name.isNotEmpty()) Text(t.name, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text("${t.people} أفراد • ${if (t.family) "عائلة" else "شباب"}", fontWeight = FontWeight.Bold)
                         Text(t.phone, color = Muted, fontSize = 13.sp)
+                        tableOf(t)?.let { Text("🪑 طاولة ${it.substringAfter("-")} · الطابق ${it.substringBefore("-")}", color = Accent, fontWeight = FontWeight.Bold) }
                         if (t.reservedFor > 0) Text("🗓 حجز ${reservedText(t.reservedFor)}", color = Accent, fontWeight = FontWeight.Bold)
                         Text("🕒 سُجّل ${clock(t.createdAt)} • ${waited(now - t.createdAt)}", color = Muted, fontSize = 12.sp)
                         if (now - maxOf(t.createdAt, t.reservedFor) > OLD_TICKET) Text("⚠️ دور قديم", color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -569,6 +625,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                         }
                         // يعود للانتظار في آخر الطابور بنفس رقمه
                         Btn("⏬ تأخير الدور", Gray, Modifier.weight(1f), small = true) {
+                            release(t)
                             vm.update(t.copy(status = Status.WAITING, calledAt = null, reservedFor = 0,
                                 createdAt = System.currentTimeMillis()))
                         }
@@ -582,8 +639,13 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Btn("✏️ العدد", Gray, Modifier.weight(1f), small = true) { editing = t }
-                    Btn("✓ دخل", Green, Modifier.weight(1f), small = true) { if (Hall.config.isEmpty()) vm.update(t.copy(status = Status.SEATED)) else Hall.seating = t }
-                    Btn("✕ إلغاء", Gray, Modifier.weight(1f), small = true) { vm.update(t.copy(status = Status.CANCELLED)) }
+                    Btn("✓ دخل", Green, Modifier.weight(1f), small = true) {
+                        val key = tableOf(t)
+                        if (key != null) { // له طاولة محددة: يدخل إليها مباشرة
+                            Hall.unbook(context, t.id); vm.update(t.copy(status = Status.SEATED)); Hall.mark(context, key, true)
+                        } else if (Hall.config.isEmpty()) vm.update(t.copy(status = Status.SEATED)) else Hall.seating = t
+                    }
+                    Btn("✕ إلغاء", Gray, Modifier.weight(1f), small = true) { release(t); vm.update(t.copy(status = Status.CANCELLED)) }
                 }
             }
         }
