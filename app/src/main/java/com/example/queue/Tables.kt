@@ -507,10 +507,7 @@ fun Tables(manager: Boolean) {
                 val all = Modifier.fillMaxWidth()
                 when {
                     key in prep -> Btn("✓ جاهزة", Free, all) { act("READY") { Hall.ready(c, key) } }
-                    key in busy -> {
-                        Btn("✓ انتهوا (تحضير الطاولة)", Prep, all) { act("PREP") { Hall.mark(c, key, false) } }
-                        if (floorMode) Btn("🔔 جاهزة، اطلب ضيوفاً", Free, all) { act("CALL") {} }
-                    }
+                    key in busy -> Btn("✓ انتهوا (تحضير الطاولة)", Prep, all) { act("PREP") { Hall.mark(c, key, false) } }
                     else -> {
                         Btn("🪑 جلسوا", Busy, all) { act("BUSY") { Hall.mark(c, key, true) } }
                         if (floorMode) Btn("🔔 اطلب ضيوفاً", Free, all) { act("CALL") {} }
