@@ -108,17 +108,10 @@ object Hall {
     fun pairs(people: Int, family: Boolean, forId: Long): List<Triple<String, String, Int>> {
         val open = free(1, family, forId).toMap()
         return parse(config).flatMapIndexed { f, chairs ->
-            val cells = layout(map, f + 1, chairs)
-            fun touch(a: String, b: String): Boolean {
-                val x = cells.getValue(a); val y = cells.getValue(b)
-                val xs = x % COLS until x % COLS + span(a, chairs); val ys = y % COLS until y % COLS + span(b, chairs)
-                return if (x / COLS == y / COLS) xs.last + 1 == ys.first || ys.last + 1 == xs.first
-                    else kotlin.math.abs(x / COLS - y / COLS) == 1 && xs.any { it in ys }
-            }
             chairs.indices.flatMap { i -> (i + 1 until chairs.size).mapNotNull { j ->
                 val a = "${f + 1}-${i + 1}"; val b = "${f + 1}-${j + 1}"
                 val total = chairs[i] + chairs[j]
-                if (a in open && b in open && total >= people && touch("${i + 1}", "${j + 1}")) Triple(a, b, total) else null
+                if (a in open && b in open && total >= people && touches(map, f + 1, chairs, i + 1, j + 1)) Triple(a, b, total) else null
             } }
         }.sortedBy { it.third }
     }
@@ -255,6 +248,9 @@ object Hall {
                                 ready(app, p[2])
                                 calls.add(p[2])
                             }
+                            if (p[1] == "JOIN") p[2].split("+").let { two ->
+                                if (two.size == 2 && two.all { it !in busy && it !in coming && it !in prep } && calls.none { c -> c.split("+").any { it in two } }) calls.add(p[2])
+                            }
                             if (p[1] == "SEAT" && p[2] in coming) mark(app, p[2], true)
                             if (p[1] == "BUSY") mark(app, p[2], true)
                             if (p[1] == "PREP" && p[2] in busy) mark(app, p[2], false)
@@ -323,6 +319,7 @@ fun TableAlert(vm: QueueViewModel, list: List<Ticket>) {
     val pending = Hall.seating
     if (pending != null) { SeatPicker(vm, pending); return }
     val key = Hall.calls.firstOrNull() ?: return
+    if ("+" in key) { JoinAlert(vm, list, key); return }
     val (f, t) = key.split("-").map { it.toIntOrNull() ?: 1 }
     val chairs = parse(Hall.config).getOrNull(f - 1)?.getOrNull(t - 1) ?: 0
     val holder = Hall.held(key)
@@ -338,6 +335,39 @@ fun TableAlert(vm: QueueViewModel, list: List<Ticket>) {
             }
         },
         dismissButton = { TextButton({ Hall.calls.remove(key) }) { Text("إغلاق") } }
+    )
+}
+
+@Composable
+private fun JoinAlert(vm: QueueViewModel, list: List<Ticket>, call: String) {
+    val c = LocalContext.current
+    val (a, b) = call.split("+")
+    val f = a.substringBefore("-").toInt()
+    val chairs = parse(Hall.config).getOrNull(f - 1).orEmpty()
+    val seats = listOf(a, b).map { chairs.getOrNull(it.substringAfter("-").toInt() - 1) ?: 0 }
+    val still = listOf(a, b).none { it in Hall.busy || it in Hall.coming || it in Hall.prep }
+    // أول منتظر لا تكفيه إحداهما وحدها ويكفيه عددهما معاً
+    val next = if (!still) null else list.firstOrNull { t ->
+        t.status == Status.WAITING && t.people > seats.max() && t.people <= seats.sum() &&
+            listOf(a, b).all { k -> Hall.fits(k, t.family) && (Hall.held(k) == null || Hall.held(k) == t.id) }
+    }
+    fun take(t: Ticket, status: Status) {
+        vm.update(if (status == Status.CALLED) t.copy(status = status, calledAt = System.currentTimeMillis()) else t.copy(status = status))
+        Hall.calls.remove(call); Hall.assign(c, a, t.number, b)
+    }
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("🔗 الطابق $f يطلب دمج طاولتين") },
+        text = { Text("طاولة ${a.substringAfter("-")} + ${b.substringAfter("-")} (${seats.sum()} كراسي)\n" + when {
+            !still -> "لم تعد الطاولتان فارغتين"
+            next == null -> "لا توجد عائلة منتظرة تحتاج الدمج"
+            else -> "التالي: دور ${next.number} ${next.name} (${next.people} أشخاص)"
+        }) },
+        confirmButton = { if (next != null) Row {
+            TextButton({ take(next, Status.CALLED) }) { Text("📢 نادِه") }
+            TextButton({ take(next, Status.SEATED) }) { Text("✓ أدخله") }
+        } },
+        dismissButton = { TextButton({ Hall.calls.remove(call) }) { Text("إغلاق") } }
     )
 }
 
@@ -488,6 +518,7 @@ fun Tables(manager: Boolean) {
         )
     }
     val calling = if (floorMode) remote?.getOrNull(2).orEmpty().split(",").toSet() else Hall.calls.toSet()
+    val callingTables = calling.flatMap { it.split("+") }.toSet()
 
     if (setup) {
         BackHandler { setup = false }
@@ -569,6 +600,21 @@ fun Tables(manager: Boolean) {
                     else -> {
                         Btn("🪑 جلسوا", Busy, all) { act("BUSY") { Hall.mark(c, key, true) } }
                         if (floorMode) Btn("🔔 اطلب ضيوفاً", Free, all) { act("CALL") {} }
+                        val chairs = parse(config).getOrNull(f.toInt() - 1).orEmpty()
+                        if (floorMode && t.toInt() <= chairs.size && key !in callingTables) (1..chairs.size).filter { n ->
+                            val other = "$f-$n"
+                            n != t.toInt() && other !in busy && other !in coming && other !in prep && other !in callingTables &&
+                                touches(map, f.toInt(), chairs, t.toInt(), n)
+                        }.forEach { n ->
+                            Btn("🔗 ادمج مع طاولة $n (${chairs[t.toInt() - 1] + chairs[n - 1]} كراسي)", Free, all) {
+                                scope.launch {
+                                    val reply = send(ip, "$code|JOIN|$key+$f-$n")
+                                    if (reply != null) remote = reply
+                                    android.widget.Toast.makeText(c, if (reply == null) "لم يصل طلب الدمج. لا تلصق الطاولتين" else "أُرسل للاستقبال. انتظر رقم الدور على الطاولتين", android.widget.Toast.LENGTH_LONG).show()
+                                }
+                                ask = null
+                            }
+                        }
                     }
                 }
                 TextButton({ ask = null }, all) { Text("رجوع", fontSize = if (floorMode) 22.sp else 14.sp) }
@@ -635,7 +681,7 @@ fun Tables(manager: Boolean) {
                         val t = id.toIntOrNull()
                         if (t == null) Marker(id, cell) else {
                             val key = "${f + 1}-$t"
-                            val status = if (key in coming) "دور ${coming[key]}" else if (key in calling) "🔔 طلب"
+                            val status = if (key in coming) "دور ${coming[key]}" else if (key in callingTables) "🔔 طلب"
                                 else if (key in busy) times[key]?.let { "⏱ ${it}د" } ?: "مشغولة" else if (key in prep) "🧽 تحضير" else reservedIn[key]?.takeIf { it <= 120 }?.let { "🗓 ${clock(it)}" } ?: "فارغة"
                             val section = if (youth.none { it.isDigit() }) "" else if (Hall.isYouth(youth, f + 1, t)) "شباب " else "عوائل "
                             TableShape(t, chairs[t - 1], status, section, if (key in coming) Coming else if (key in busy) Busy else if (key in prep) Prep else if ((reservedIn[key] ?: 999) <= 15) Booked else Free, cell, floorMode) tap@{
@@ -789,6 +835,15 @@ private fun Stat(label: String, count: Int, color: Color, modifier: Modifier) = 
 }
 
 private const val COLS = 4
+
+// هل الطاولتان متجاورتان في خريطة الطابق؟
+private fun touches(map: String, floor: Int, chairs: List<Int>, i: Int, j: Int): Boolean {
+    val cells = layout(map, floor, chairs)
+    val x = cells.getValue("$i"); val y = cells.getValue("$j")
+    val xs = x % COLS until x % COLS + span("$i", chairs); val ys = y % COLS until y % COLS + span("$j", chairs)
+    return if (x / COLS == y / COLS) xs.last + 1 == ys.first || ys.last + 1 == xs.first
+        else kotlin.math.abs(x / COLS - y / COLS) == 1 && xs.any { it in ys }
+}
 private val Prep = Color(0xFF7C3AED)
 private val Booked = Color(0xFF0369A1)
 private fun span(id: String, chairs: List<Int>) = if ((id.toIntOrNull()?.let { chairs.getOrNull(it - 1) } ?: 0) >= 6) 2 else 1
