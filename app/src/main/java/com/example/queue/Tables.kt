@@ -474,6 +474,14 @@ fun Tables(manager: Boolean) {
     var code by remember { mutableStateOf(c.hallPrefs().getString("hostCode", "")!!) }
     var remote by remember { mutableStateOf<List<String>?>(null) }
     var fails by remember { mutableIntStateOf(0) }
+    var allowed by remember { mutableStateOf(!floorMode || c.floorAllowed()) }
+    LaunchedEffect(floorMode) {
+        while (floorMode) { allowed = c.floorAllowed(); delay(60000) }
+    }
+    if (floorMode && !allowed) {
+        FloorLock({ allowed = true }) { floorMode = false; c.hallPrefs().edit().putBoolean("floorMode", false).apply() }
+        return
+    }
     val offline = floorMode && (remote == null || fails >= 2)
     LaunchedEffect(floorMode) {
         while (floorMode) {
@@ -1105,7 +1113,7 @@ class AlertService : Service() {
                 val prefs = hallPrefs()
                 var now: Set<String>? = null
                 var reply: List<String>? = null
-                if (prefs.getBoolean("floorMode", false)) {
+                if (prefs.getBoolean("floorMode", false) && floorAllowed()) {
                     val mine = prefs.getInt("myFloor", 0)
                     reply = send(prefs.getString("hostIp", "")!!, "${prefs.getString("hostCode", "")}|GET|-")
                     val manager = getSystemService(NotificationManager::class.java)

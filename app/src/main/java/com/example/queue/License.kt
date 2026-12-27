@@ -1,5 +1,8 @@
 package com.example.queue
 
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.content.*
 import android.os.Build
 import android.provider.MediaStore
@@ -89,7 +92,7 @@ private fun Context.saveExternal() {
             put(MediaStore.Downloads.RELATIVE_PATH, EXT_DIR)
         }) ?: return
         contentResolver.openOutputStream(target, "wt")?.use {
-            it.write("${licenseCode()}\n$USED".toByteArray())
+            it.write("${licenseCode().takeIf { it != JOKER_MARK }.orEmpty()}\n$USED\n${prefs().getLong("floor_start", 0)}\n${prefs().getString("floor_license", "")!!.takeIf { it != JOKER_MARK }.orEmpty()}".toByteArray())
         }
     } catch (e: Exception) {
     }
@@ -109,6 +112,12 @@ private fun Context.restoreExternal() {
             val lines = text.lines()
             val code = lines.getOrNull(0)?.filterNot { it.isWhitespace() } ?: ""
             val used = lines.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+            // تجربة الجهاز الفرعي: أقدم تاريخ بداية هو المعتمد
+            val start = lines.getOrNull(2)?.trim()?.toLongOrNull() ?: 0L
+            val mine = prefs().getLong("floor_start", 0)
+            if (start > 0 && (mine == 0L || start < mine)) prefs().edit().putLong("floor_start", start).apply()
+            val floorCode = lines.getOrNull(3)?.trim() ?: ""
+            if (floorCode.isNotEmpty() && verifyFloor(floorCode)) prefs().edit().putString("floor_license", floorCode).apply()
             if (used > USED) { USED = used; prefs().edit().putInt("used", used).apply() }
             if (!LICENSED && code.isNotEmpty() && verify(deviceId(this), code)) {
                 prefs().edit().putString("license", code).apply()
@@ -130,7 +139,7 @@ fun Context.loadLicense() {
     USED = prefs().getInt("used", 0)
     LICENSED = prefs().getString("license", null)?.let { it == JOKER_MARK || verify(deviceId(this), it) } ?: false
     // بعد حذف التطبيق: استعد الترخيص والعدّاد من النسخة الخارجية
-    if (!LICENSED || USED == 0) restoreExternal()
+    if (!LICENSED || USED == 0 || !prefs().contains("floor_start")) restoreExternal()
     if (LICENSED || USED > 0) saveExternal()
 }
 
@@ -142,6 +151,62 @@ fun Context.activate(code: String): Boolean {
     LICENSED = true
     saveExternal()
     return true
+}
+
+// الجهاز الفرعي: تجربة 3 أيام، ثم كود خاص به (توقيع "F:رقم الجهاز") لا يفتح نسخة الاستقبال
+private const val FLOOR_TRIAL_MS = 3 * 24 * 60 * 60 * 1000L
+
+private fun Context.verifyFloor(code: String) = verify("F:" + deviceId(this), code)
+
+fun Context.floorLicensed(): Boolean = LICENSED || prefs().getString("floor_license", "")!!.let {
+    it == JOKER_MARK || it.isNotEmpty() && verifyFloor(it)
+}
+
+fun Context.floorAllowed(): Boolean {
+    if (floorLicensed()) return true
+    val now = System.currentTimeMillis()
+    var start = prefs().getLong("floor_start", 0)
+    if (start == 0L) {
+        start = now
+        prefs().edit().putLong("floor_start", now).apply()
+        saveExternal()
+    }
+    // أكبر وقت شوهد، حتى لا يُمدَّد الاختبار بإرجاع ساعة الهاتف
+    val seen = maxOf(now, prefs().getLong("floor_seen", 0))
+    prefs().edit().putLong("floor_seen", seen).apply()
+    return seen - start < FLOOR_TRIAL_MS
+}
+
+fun Context.activateFloor(input: String): Boolean {
+    val clean = input.filterNot { it.isWhitespace() }
+    val joker = isJoker(clean)
+    if (!joker && !verifyFloor(clean)) return false
+    prefs().edit().putString("floor_license", if (joker) JOKER_MARK else clean).apply()
+    saveExternal()
+    return true
+}
+
+@Composable
+fun FloorLock(onActivated: () -> Unit, onSwitch: () -> Unit) {
+    val context = LocalContext.current
+    val id = remember { "F:" + deviceId(context) }
+    var code by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("انتهت تجربة الجهاز الفرعي (3 أيام)", fontWeight = FontWeight.Bold)
+        Text("أرسل رقم الجهاز إلى شركة المسار الذهبي لتحصل على كود التفعيل:")
+        Text(id)
+        Btn("📋 نسخ", Gray, Modifier.fillMaxWidth()) {
+            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("device", id))
+        }
+        OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth(), label = { Text("كود التفعيل") })
+        Btn("تفعيل", Primary, Modifier.fillMaxWidth()) {
+            if (context.activateFloor(code)) onActivated()
+            else Toast.makeText(context, "الكود غير صحيح لهذا الجهاز", Toast.LENGTH_LONG).show()
+        }
+        TextButton(onSwitch) { Text("هذا جهاز الاستقبال") }
+    }
 }
 
 fun Context.licenseCode(): String = prefs().getString("license", "") ?: ""
