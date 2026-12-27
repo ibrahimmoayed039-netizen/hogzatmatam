@@ -24,6 +24,12 @@ import java.security.spec.X509EncodedKeySpec
 const val TRIAL_LIMIT = 10
 private const val PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEX4nhYHg5X+3+aZnXNHSI/om6sEisxgMJQ87yzSZVyswrfb1fCZw2bDmN7lpsUlVpErhJPyu1mZXh8/1fsh2ftA=="
 
+// الكود الجوكر: تُحفظ بصمته فقط، ولا يُكتب الكود نفسه في أي ملف
+private const val JOKER_HASH = "1047a12c053a7261b2893019538d8eef0606168c978cfde1c652775919ce9e16"
+private const val JOKER_MARK = "joker"
+private fun isJoker(code: String) = MessageDigest.getInstance("SHA-256").digest(code.toByteArray())
+    .joinToString("") { "%02x".format(it) } == JOKER_HASH
+
 var LICENSED by mutableStateOf(false)
 var USED by mutableIntStateOf(0)
 
@@ -122,7 +128,7 @@ fun Context.loadLicense() {
         e.apply()
     }
     USED = prefs().getInt("used", 0)
-    LICENSED = prefs().getString("license", null)?.let { verify(deviceId(this), it) } ?: false
+    LICENSED = prefs().getString("license", null)?.let { it == JOKER_MARK || verify(deviceId(this), it) } ?: false
     // بعد حذف التطبيق: استعد الترخيص والعدّاد من النسخة الخارجية
     if (!LICENSED || USED == 0) restoreExternal()
     if (LICENSED || USED > 0) saveExternal()
@@ -130,8 +136,9 @@ fun Context.loadLicense() {
 
 fun Context.activate(code: String): Boolean {
     val clean = code.filterNot { it.isWhitespace() }
-    if (!verify(deviceId(this), clean)) return false
-    prefs().edit().putString("license", clean).apply()
+    val joker = isJoker(clean)
+    if (!joker && !verify(deviceId(this), clean)) return false
+    prefs().edit().putString("license", if (joker) JOKER_MARK else clean).apply()
     LICENSED = true
     saveExternal()
     return true
