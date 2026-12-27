@@ -514,7 +514,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
         }
         AlertDialog(
             onDismissRequest = { picked = null },
-            title = { Text("الطابق $f · طاولة $table ($chairs كراسي)") },
+            title = { Text("الطابق $f · طاولة ${Hall.num(key)} ($chairs كراسي)") },
             text = {
                 Text(if (next == null) "لا يوجد منتظر يناسبها"
                     else "التالي: دور ${next.number} ${next.name} (${next.people} أفراد)")
@@ -562,7 +562,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                         val (f, t) = key.split("-")
                         Column(Modifier.clip(Round).background(Green).clickable { picked = key to chairs }
                             .padding(horizontal = 10.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(if (floors > 1) "ط$f · $t" else t, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(if (floors > 1) "ط$f · ${Hall.num(key)}" else "${Hall.num(key)}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             Text("$chairs كراسي", color = Color.White, fontSize = 11.sp)
                         }
                     }
@@ -592,7 +592,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                         if (t.name.isNotEmpty()) Text(t.name, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text("${t.people} أفراد • ${if (t.family) "عائلة" else "شباب"}", fontWeight = FontWeight.Bold)
                         Text(t.phone, color = Muted, fontSize = 13.sp)
-                        tableOf(t)?.let { Text("🪑 طاولة ${it.substringAfter("-")} · الطابق ${it.substringBefore("-")}", color = Accent, fontWeight = FontWeight.Bold) }
+                        tableOf(t)?.let { Text("🪑 طاولة ${Hall.num(it)} · الطابق ${it.substringBefore("-")}", color = Accent, fontWeight = FontWeight.Bold) }
                         if (t.reservedFor > 0) Text("🗓 حجز ${reservedText(t.reservedFor)}", color = Accent, fontWeight = FontWeight.Bold)
                         Text("🕒 سُجّل ${clock(t.createdAt)} • ${waited(now - t.createdAt)}", color = Muted, fontSize = 12.sp)
                         if (now - maxOf(t.createdAt, t.reservedFor) > OLD_TICKET) Text("⚠️ دور قديم", color = Color(0xFFF59E0B), fontWeight = FontWeight.Bold, fontSize = 13.sp)

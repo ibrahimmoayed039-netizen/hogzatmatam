@@ -66,6 +66,12 @@ private fun parse(s: String) = rawFloors(s).map { f -> f.split(" ").mapNotNull {
 
 // الجهاز الرئيسي: يحفظ حالة الطاولات ويستقبل نداءات أجهزة الطوابق
 object Hall {
+    var nums by mutableStateOf("") // أرقام مخصصة "طابق-ترتيب=رقم"، والمفتاح الداخلي لا يتغير
+    fun num(key: String): Int = nums.split(",").firstOrNull { it.substringBefore("=") == key }
+        ?.substringAfter("=")?.toIntOrNull() ?: key.substringAfter("-").toIntOrNull() ?: 0
+    fun setNum(c: Context, key: String, n: Int) =
+        saveNums(c, (nums.split(",").filter { it.isNotEmpty() && it.substringBefore("=") != key } + "$key=$n").joinToString(","))
+    fun saveNums(c: Context, new: String) { nums = new; c.hallPrefs().edit().putString("nums", new).apply() }
     var config by mutableStateOf("")
     var map by mutableStateOf("") // "طابق-عنصر=خانة"، العنصر رقم طاولة أو D مدخل أو W شباك
     var busy by mutableStateOf(setOf<String>())
@@ -181,6 +187,7 @@ object Hall {
     fun load(c: Context) {
         youth = c.hallPrefs().getString("youth", "") ?: ""
         map = c.hallPrefs().getString("map", "") ?: ""
+        nums = c.hallPrefs().getString("nums", "") ?: ""
         config = c.hallPrefs().getString("floors", "") ?: ""
         if (':' in config) config = config.split(",").joinToString("") { f ->
             val (n, ch) = f.split(":")
@@ -259,7 +266,7 @@ object Hall {
                             if (p[1] == "PREP" && p[2] in busy) mark(app, p[2], false)
                             if (p[1] == "READY") ready(app, p[2])
                         }
-                        k.getOutputStream().write("$config|${busy.joinToString(",")}|${calls.joinToString(",")}|${since.keys.joinToString(",") { "$it=${minutes(it)}" }}|${coming.entries.joinToString(",") { "${it.key}=${it.value}" }}|$youth|$map|${prep.joinToString(",")}|${booked.values.map { it.first }.distinct().mapNotNull { k -> booking(k)?.let { "$k=${minutesTo(it.value.second)}" } }.joinToString(",")}|$waiting\n".toByteArray())
+                        k.getOutputStream().write("$config|${busy.joinToString(",")}|${calls.joinToString(",")}|${since.keys.joinToString(",") { "$it=${minutes(it)}" }}|${coming.entries.joinToString(",") { "${it.key}=${it.value}" }}|$youth|$map|${prep.joinToString(",")}|${booked.values.map { it.first }.distinct().mapNotNull { k -> booking(k)?.let { "$k=${minutesTo(it.value.second)}" } }.joinToString(",")}|$waiting|$nums\n".toByteArray())
                     }
                 }
             }
@@ -290,7 +297,7 @@ private suspend fun send(ip: String, line: String): List<String>? = withContext(
             s.getOutputStream().write("$line\n".toByteArray())
             s.getInputStream().bufferedReader().readLine()?.split("|")
         }
-    }.getOrNull()
+    }.getOrNull()?.also { if (it.size > 10) Hall.nums = it[10] }
 }
 
 // يبحث عن الاستقبال في كل شبكة محلية متصل بها الجهاز؛ لا يرد إلا من يطابق رمزه
@@ -330,7 +337,7 @@ fun TableAlert(vm: QueueViewModel, list: List<Ticket>) {
     AlertDialog(
         onDismissRequest = {},
         title = { Text("🔔 الطابق $f يطلب ضيوفاً") },
-        text = { Text("طاولة $t ($chairs كراسي)\n" + if (next == null) "لا يوجد منتظر يناسبها" else "التالي: دور ${next.number} ${next.name} (${next.people} أشخاص)") },
+        text = { Text("طاولة ${Hall.num(key)} ($chairs كراسي)\n" + if (next == null) "لا يوجد منتظر يناسبها" else "التالي: دور ${next.number} ${next.name} (${next.people} أشخاص)") },
         confirmButton = {
             if (next != null) Row {
                 TextButton({ vm.update(next.copy(status = Status.CALLED, calledAt = System.currentTimeMillis())); Hall.assign(c, key, next.number) }) { Text("📢 نادِه") }
@@ -361,7 +368,7 @@ private fun JoinAlert(vm: QueueViewModel, list: List<Ticket>, call: String) {
     AlertDialog(
         onDismissRequest = {},
         title = { Text("🔗 الطابق $f يطلب دمج طاولتين") },
-        text = { Text("طاولة ${a.substringAfter("-")} + ${b.substringAfter("-")} (${seats.sum()} كراسي)\n" + when {
+        text = { Text("طاولة ${Hall.num(a)} + ${Hall.num(b)} (${seats.sum()} كراسي)\n" + when {
             !still -> "لم تعد الطاولتان فارغتين"
             next == null -> "لا توجد عائلة منتظرة تحتاج الدمج"
             else -> "التالي: دور ${next.number} ${next.name} (${next.people} أشخاص)"
@@ -395,12 +402,12 @@ private fun SeatPicker(vm: QueueViewModel, ticket: Ticket) {
                     Text(if (pairs.isEmpty()) "لا توجد طاولة فارغة تناسب العدد" else "لا توجد طاولة واحدة تكفي. يمكن دمج:")
                     pairs.forEach { (a, b, chairs) ->
                         val (f, t) = a.split("-")
-                        TextButton({ enter(a, b) }) { Text("الطابق $f · طاولة $t + ${b.substringAfter("-")} · $chairs كراسي") }
+                        TextButton({ enter(a, b) }) { Text("الطابق $f · طاولة ${Hall.num(a)} + ${Hall.num(b)} · $chairs كراسي") }
                     }
                 }
                 free.forEach { (key, chairs) ->
                     val (f, t) = key.split("-")
-                    TextButton({ enter(key) }) { Text("الطابق $f · طاولة $t · $chairs كراسي") }
+                    TextButton({ enter(key) }) { Text("الطابق $f · طاولة ${Hall.num(key)} · $chairs كراسي") }
                 }
             }
         },
@@ -417,7 +424,7 @@ fun BookTable(t: Ticket) {
     if (parse(Hall.config).isEmpty()) return
     var open by remember { mutableStateOf(false) }
     val current = Hall.booked[t.id]?.first
-    Btn(current?.let { "🪑 طابق ${it.substringBefore("-")} · طاولة ${it.substringAfter("-")}" } ?: "🪑 حدد طاولة", Booked, Modifier.fillMaxWidth()) { open = true }
+    Btn(current?.let { "🪑 طابق ${it.substringBefore("-")} · طاولة ${Hall.num(it)}" } ?: "🪑 حدد طاولة", Booked, Modifier.fillMaxWidth()) { open = true }
     if (!open) return
     // تُستبعد الطاولات المحجوزة في وقت متقارب
     val tables = parse(Hall.config).flatMapIndexed { f, l -> l.mapIndexed { i, chairs -> "${f + 1}-${i + 1}" to chairs } }
@@ -432,7 +439,7 @@ fun BookTable(t: Ticket) {
                 if (tables.isEmpty()) Text("لا توجد طاولة تناسب العدد في هذا الوقت")
                 tables.forEach { (key, chairs) ->
                     TextButton({ Hall.book(c, t.id, key, t.reservedFor); open = false }) {
-                        Text("طابق ${key.substringBefore("-")} · طاولة ${key.substringAfter("-")} ($chairs كراسي)")
+                        Text("طابق ${key.substringBefore("-")} · طاولة ${Hall.num(key)} ($chairs كراسي)")
                     }
                 }
             }
@@ -509,7 +516,7 @@ fun Tables(manager: Boolean) {
         val (f, t) = key.split("-")
         AlertDialog(
             onDismissRequest = { confirm = null },
-            title = { Text("دور ${coming[key]} · الطابق $f طاولة $t") },
+            title = { Text("دور ${coming[key]} · الطابق $f طاولة ${Hall.num(key)}") },
             text = { Text("هل جلس الزبون؟") },
             confirmButton = { TextButton({
                 if (floorMode) scope.launch { send(ip, "$code|SEAT|$key")?.let { remote = it } }
@@ -589,10 +596,10 @@ fun Tables(manager: Boolean) {
         }
         AlertDialog(
             onDismissRequest = { ask = null },
-            title = { Text("الطابق $f · طاولة $t") },
+            title = { Text("الطابق $f · طاولة ${Hall.num(key)}") },
             text = { Text(when {
                 key in prep -> "انتهى التحضير والطاولة جاهزة؟"
-                key in busy -> "الطاولة مشغولة.$time" + (if (floorMode) "" else Hall.partner(key)?.let { " مدمجة مع طاولة ${it.substringAfter("-")}." }.orEmpty())
+                key in busy -> "الطاولة مشغولة.$time" + (if (floorMode) "" else Hall.partner(key)?.let { " مدمجة مع طاولة ${Hall.num(it)}." }.orEmpty())
                 else -> "الطاولة فارغة.$time"
             }) },
             confirmButton = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -609,7 +616,7 @@ fun Tables(manager: Boolean) {
                             n != t.toInt() && other !in busy && other !in coming && other !in prep && other !in callingTables &&
                                 touches(map, f.toInt(), chairs, t.toInt(), n)
                         }.forEach { n ->
-                            Btn("🔗 ادمج مع طاولة $n (${chairs[t.toInt() - 1] + chairs[n - 1]} كراسي)", Free, all) {
+                            Btn("🔗 ادمج مع طاولة ${Hall.num("$f-$n")} (${chairs[t.toInt() - 1] + chairs[n - 1]} كراسي)", Free, all) {
                                 scope.launch {
                                     val reply = send(ip, "$code|JOIN|$key+$f-$n")
                                     if (reply != null) remote = reply
@@ -673,7 +680,7 @@ fun Tables(manager: Boolean) {
         if (!floorMode && floorCount > 1) FloorChips(floorCount, selected) { hallFloor = it }
         if (!floorMode) shown.forEach { (key, number) ->
             val (f, t) = key.split("-")
-            Btn("🚶 دور $number قادم · ط$f طاولة $t", Coming, Modifier.fillMaxWidth()) { confirm = key }
+            Btn("🚶 دور $number قادم · ط$f طاولة ${Hall.num(key)}", Coming, Modifier.fillMaxWidth()) { confirm = key }
         }
         parse(config).forEachIndexed { f, chairs ->
             if (!mine(f + 1)) return@forEachIndexed
@@ -687,7 +694,7 @@ fun Tables(manager: Boolean) {
                             val status = if (key in coming) "دور ${coming[key]}" else if (key in callingTables) "🔔 طلب"
                                 else if (key in busy) times[key]?.let { "⏱ ${it}د" } ?: "مشغولة" else if (key in prep) "🧽 تحضير" else reservedIn[key]?.takeIf { it <= 120 }?.let { "🗓 ${clock(it)}" } ?: "فارغة"
                             val section = if (youth.none { it.isDigit() }) "" else if (Hall.isYouth(youth, f + 1, t)) "شباب " else "عوائل "
-                            TableShape(t, chairs[t - 1], status, section, if (key in coming) Coming else if (key in busy) Busy else if (key in prep) Prep else if ((reservedIn[key] ?: 999) <= 15) Booked else Free, cell, floorMode) tap@{
+                            TableShape(Hall.num(key), chairs[t - 1], status, section, if (key in coming) Coming else if (key in busy) Busy else if (key in prep) Prep else if ((reservedIn[key] ?: 999) <= 15) Booked else Free, cell, floorMode) tap@{
                                 if (offline) return@tap
                                 if (key in coming) confirm = key
                                 else ask = key
@@ -705,7 +712,7 @@ fun Tables(manager: Boolean) {
         val (f, t) = key.split("-")
         Raised(Coming, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), onClick = { confirm = key }) {
             Text("🚶 دور $number قادم", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Text("ط$f · طاولة $t · اضغط عند الجلوس", color = Color.White, fontSize = 16.sp)
+            Text("ط$f · طاولة ${Hall.num(key)} · اضغط عند الجلوس", color = Color.White, fontSize = 16.sp)
         }
     }
     }
@@ -731,20 +738,29 @@ private fun FloorEditor(f: Int) {
 
     Text("أضف طاولة حسب عدد كراسيها:")
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(2, 4, 6, 8).forEach { n -> Btn("+ $n", Free, Modifier.weight(1f)) { saveChairs(chairs + n); picked = chairs.size + 1 } }
+        listOf(2, 4, 6, 8).forEach { n -> Btn("+ $n", Free, Modifier.weight(1f)) { val used = (1..chairs.size).map { Hall.num("$f-$it") }
+            val next = chairs.size + 1
+            Hall.setNum(c, "$f-$next", if (next in used) used.max() + 1 else next)
+            saveChairs(chairs + n); picked = next } }
     }
     chairs.indices.chunked(4).forEach { row ->
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             row.forEach { i ->
                 val t = i + 1
-                TableShape(t, chairs[i], if (t in mine) "شباب" else "عوائل", "",
+                TableShape(Hall.num("$f-$t"), chairs[i], if (t in mine) "شباب" else "عوائل", "",
                     if (picked == t) Coming else if (t in mine) Color(0xFF0369A1) else Color(0xFF7C3AED), Modifier.weight(1f)) { picked = t }
             }
             repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
     val t = picked?.takeIf { it <= chairs.size } ?: return
-    Text("طاولة $t", style = MaterialTheme.typography.titleMedium)
+    Text("طاولة ${Hall.num("$f-$t")}", style = MaterialTheme.typography.titleMedium)
+    var number by remember(t, Hall.nums) { mutableStateOf("${Hall.num("$f-$t")}") }
+    NumberField(number, "رقم الطاولة") { number = it.take(4) }
+    val wanted = number.toIntOrNull() ?: 0
+    val taken = chairs.indices.any { it + 1 != t && Hall.num("$f-${it + 1}") == wanted }
+    if (taken) Text("هذا الرقم مستعمل في هذا الطابق", color = Busy)
+    Btn("حفظ الرقم", Free, Modifier.fillMaxWidth(), enabled = wanted > 0 && !taken) { Hall.setNum(c, "$f-$t", wanted) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         FilledTonalButton({ if (chairs[t - 1] > 1) saveChairs(chairs.toMutableList().also { it[t - 1]-- }) }) { Text("−", fontSize = 22.sp) }
         Text("${chairs[t - 1]} كراسي", fontSize = 18.sp)
@@ -759,6 +775,9 @@ private fun FloorEditor(f: Int) {
     if (inUse) Text("للحذف فرّغ هذه الطاولة وما بعدها أولاً", style = MaterialTheme.typography.bodySmall)
     else TextButton({
         saveYouth(mine.filter { it != t }.map { if (it > t) it - 1 else it }.toSet())
+        // تثبيت أرقام الطابق قبل الحذف حتى لا تتغير أرقام الطاولات الباقية
+        chairs.indices.forEach { Hall.setNum(c, "$f-${it + 1}", Hall.num("$f-${it + 1}")) }
+        Hall.saveNums(c, shiftMap(Hall.nums, f, t))
         Hall.map = shiftMap(Hall.map, f, t)
         c.hallPrefs().edit().putString("map", Hall.map).apply()
         saveChairs(chairs.filterIndexed { i, _ -> i != t - 1 })
@@ -1018,7 +1037,7 @@ private fun MapEditor() {
     MapGrid(items, chairs, spare = TH) { id, cell ->
         val t = id.toIntOrNull()
         if (t == null) Marker(id, cell, picked == id)
-        else TableShape(t, chairs[t - 1], if (picked == id) "✋ محددة" else "", "", Color(0xFF475569), cell) {}
+        else TableShape(Hall.num("$f-$t"), chairs[t - 1], if (picked == id) "✋ محددة" else "", "", Color(0xFF475569), cell) {}
         // طبقة شفافة تلتقط السحب واللمس
         Box(Modifier.matchParentSize()
             .pointerInput(id, f, Hall.map, Hall.config) {
@@ -1110,8 +1129,8 @@ class AlertService : Service() {
                 if (now != null) {
                     (now - seen).forEach { item ->
                         val (f, t) = item.substringBefore("=").split("-")
-                        val title = if ("=" in item) "🚶 دور ${item.substringAfter("=")} قادم · طابق $f طاولة $t"
-                            else "🔔 طابق $f طاولة $t يطلب ضيوفاً"
+                        val title = if ("=" in item) "🚶 دور ${item.substringAfter("=")} قادم · طابق $f طاولة ${Hall.num(item.substringBefore("="))}"
+                            else "🔔 طابق $f طاولة ${Hall.num(item.substringBefore("="))} يطلب ضيوفاً"
                         getSystemService(NotificationManager::class.java).notify(item.hashCode(), note("نداء", title, 4))
                         val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
                         tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 1500)
@@ -1130,7 +1149,7 @@ class AlertService : Service() {
                     (due.keys - reminded).forEach { key ->
                         val (f, t) = key.split("-")
                         getSystemService(NotificationManager::class.java).notify("book$key".hashCode(),
-                            note("نداء", "🗓 حجز بعد ${due[key]} د · طابق $f طاولة $t", 4))
+                            note("نداء", "🗓 حجز بعد ${due[key]} د · طابق $f طاولة ${Hall.num(key)}", 4))
                         val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
                         tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 1000)
                         launch { delay(1500); tone.release() }
