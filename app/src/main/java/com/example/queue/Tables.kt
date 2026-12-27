@@ -263,9 +263,19 @@ object Hall {
                     val p = k.getInputStream().bufferedReader().readLine().orEmpty().split("|")
                     if (p.size == 3 && p[0] == code(app)) {
                         // المنتظرون من قاعدة البيانات مباشرة: رقم الدور=العدد=عائلة(1)، بلا أسماء أو هواتف
+                        if (p[1] == "SEATCALLED") runBlocking {
+                            val key = p[2].substringBefore("=")
+                            val number = p[2].substringAfter("=").toIntOrNull()
+                            val dao = AppDb.get(app).dao()
+                            val ticket = dao.active().first().firstOrNull { it.status == Status.CALLED && it.number == number }
+                            if (ticket != null && key !in busy && key !in coming) {
+                                dao.update(ticket.copy(status = Status.SEATED))
+                                main.post { unbook(app, ticket.id); mark(app, key, true) }
+                            }
+                        }
                         val waiting = runBlocking { AppDb.get(app).dao().active().first() }
-                            .filter { it.status == Status.WAITING && it.number !in coming.values }
-                            .joinToString(",") { "${it.number}=${it.people}=${if (it.family) 1 else 0}" }
+                            .filter { (it.status == Status.WAITING || it.status == Status.CALLED) && it.number !in coming.values }
+                            .joinToString(",") { "${it.number}=${it.people}=${if (it.family) 1 else 0}=${if (it.status == Status.CALLED) 1 else 0}" }
                         main.post {
                             if (p[1] == "CALL" && p[2] !in calls && p[2] !in coming) {
                                 if (p[2] in busy) mark(app, p[2], false)
@@ -681,6 +691,14 @@ fun Tables(manager: Boolean) {
                     key in prep -> Btn("✓ جاهزة", Free, all) { act("READY") { Hall.ready(c, key) } }
                     key in busy -> Btn("✓ انتهوا (تحضير الطاولة)", Prep, all) { act("PREP") { Hall.mark(c, key, false) } }
                     else -> {
+                        // من نادى عليهم الاستقبال: يختار الفرعي أيهم جلس على هذه الطاولة
+                        if (floorMode) remote?.getOrNull(9).orEmpty().split(",").map { it.split("=") }
+                            .filter { it.getOrNull(3) == "1" }.forEach { called ->
+                                Btn("📢 جلس دور ${called[0]} (${called[1]} أفراد)", Coming, all) {
+                                    scope.launch { send(ip, "$code|SEATCALLED|$key=${called[0]}")?.let { remote = it } }
+                                    ask = null
+                                }
+                            }
                         Btn("🪑 جلسوا", Busy, all) { act("BUSY") { Hall.mark(c, key, true) } }
                         if (floorMode) Btn("🔔 اطلب ضيوفاً", Free, all) { act("CALL") {} }
                         val chairs = parse(config).getOrNull(f.toInt() - 1).orEmpty()
@@ -731,16 +749,17 @@ fun Tables(manager: Boolean) {
         }
         // الفرعي: مربع صغير بالمنتظرين في الاستقبال، بترتيب الطابور
         if (floorMode && !offline) {
-            val waiting = remote?.getOrNull(9).orEmpty().split(",").map { it.split("=") }.filter { it.size == 3 }
+            val waiting = remote?.getOrNull(9).orEmpty().split(",").map { it.split("=") }.filter { it.size >= 3 }
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), shadowElevation = 4.dp) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("⏳ المنتظرون (${waiting.size})", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     if (waiting.isEmpty()) Text("لا يوجد منتظرون", fontSize = 15.sp)
                     else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        waiting.forEach { (number, people, family) ->
+                        waiting.forEach { item ->
+                            val (number, people, family) = item
                             Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Coming).padding(horizontal = 10.dp, vertical = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("دور $number", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(if (item.getOrNull(3) == "1") "📢 دور $number" else "دور $number", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                 Text("$people أفراد · ${if (family == "1") "عائلة" else "شباب"}", color = Color.White, fontSize = 12.sp)
                             }
                         }
