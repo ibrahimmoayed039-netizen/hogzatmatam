@@ -21,6 +21,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -103,6 +104,19 @@ object Hall {
         if (youth.none { it.isDigit() }) return true
         val (f, t) = key.split("-").map { it.toInt() }
         return isYouth(youth, f, t) != family
+    }
+    // طلب الجهاز الفرعي: "طابق=1,3,5=1" (1 شباب، 0 عوائل)
+    fun setSection(c: Context, request: String) {
+        val part = request.split("=")
+        if (part.size != 3) return
+        val f = part[0].toIntOrNull() ?: return
+        val floors = parse(config)
+        if (f !in 1..floors.size) return
+        val tables = part[1].split(",").mapNotNull { it.toIntOrNull() }.filter { it in 1..floors[f - 1].size }
+        val all = floors.indices.map { n -> youth.split(";").getOrElse(n) { "" }.split(" ").mapNotNull { it.toIntOrNull() }.toSet() }.toMutableList()
+        all[f - 1] = if (part[2] == "1") all[f - 1] + tables else all[f - 1] - tables.toSet()
+        youth = all.joinToString("") { it.sorted().joinToString(" ") + ";" }
+        c.hallPrefs().edit().putString("youth", youth).apply()
     }
     var coming by mutableStateOf(mapOf<String, Int>()) // طاولة -> رقم دور الزبون القادم إليها
     var seating by mutableStateOf<Ticket?>(null)        // زبون ينتظر اختيار طاولته
@@ -245,7 +259,7 @@ object Hall {
         Thread {
             while (!s.isClosed) runCatching {
                 s.accept().use { k ->
-                    k.soTimeout = 3000
+                    k.soTimeout = 5000
                     val p = k.getInputStream().bufferedReader().readLine().orEmpty().split("|")
                     if (p.size == 3 && p[0] == code(app)) {
                         // المنتظرون من قاعدة البيانات مباشرة: رقم الدور=العدد=عائلة(1)، بلا أسماء أو هواتف
@@ -265,6 +279,7 @@ object Hall {
                             if (p[1] == "BUSY") mark(app, p[2], true)
                             if (p[1] == "PREP" && p[2] in busy) mark(app, p[2], false)
                             if (p[1] == "READY") ready(app, p[2])
+                            if (p[1] == "SECTION") setSection(app, p[2])
                         }
                         k.getOutputStream().write("$config|${busy.joinToString(",")}|${calls.joinToString(",")}|${since.keys.joinToString(",") { "$it=${minutes(it)}" }}|${coming.entries.joinToString(",") { "${it.key}=${it.value}" }}|$youth|$map|${prep.joinToString(",")}|${booked.values.map { it.first }.distinct().mapNotNull { k -> booking(k)?.let { "$k=${minutesTo(it.value.second)}" } }.joinToString(",")}|$waiting|$nums\n".toByteArray())
                     }
@@ -293,7 +308,7 @@ private fun myIp() = runCatching {
 private suspend fun send(ip: String, line: String): List<String>? = withContext(Dispatchers.IO) {
     runCatching {
         Socket().use { s ->
-            s.connect(InetSocketAddress(ip.trim(), PORT), 2000); s.soTimeout = 2000
+            s.connect(InetSocketAddress(ip.trim(), PORT), 5000); s.soTimeout = 6000
             s.getOutputStream().write("$line\n".toByteArray())
             s.getInputStream().bufferedReader().readLine()?.split("|")
         }
@@ -312,7 +327,7 @@ private suspend fun findHost(code: String): String? = withContext(Dispatchers.IO
             async {
                 runCatching {
                     Socket().use { s ->
-                        s.connect(InetSocketAddress("$prefix.$n", PORT), 600); s.soTimeout = 2000
+                        s.connect(InetSocketAddress("$prefix.$n", PORT), 1500); s.soTimeout = 5000
                         s.getOutputStream().write("$code|GET|-\n".toByteArray())
                         "$prefix.$n".takeIf { s.getInputStream().bufferedReader().readLine()?.contains("|") == true }
                     }
@@ -487,7 +502,7 @@ fun Tables(manager: Boolean) {
         while (floorMode) {
             var reply = send(ip, "$code|GET|-")
             // عند الفشل يبحث عن العنوان الجديد، ثم يعيد البحث كل خمس محاولات
-            if (reply == null && fails % 5 == 0) findHost(code)?.let {
+            if (reply == null && fails % 5 == 0 && !c.hallPrefs().getBoolean("ipFixed", false)) findHost(code)?.let {
                 ip = it; c.hallPrefs().edit().putString("hostIp", it).apply()
                 reply = send(it, "$code|GET|-")
             }
@@ -549,6 +564,11 @@ fun Tables(manager: Boolean) {
             if (floorMode) {
                 SetupCard("📶 الربط بالاستقبال") {
                     OutlinedTextField(ip, { ip = it; c.hallPrefs().edit().putString("hostIp", it).apply() }, Modifier.fillMaxWidth(), label = { Text("عنوان الجهاز الرئيسي (يُكتشف تلقائياً)") }, singleLine = true)
+                    var fixedIp by remember { mutableStateOf(c.hallPrefs().getBoolean("ipFixed", false)) }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Switch(fixedIp, { fixedIp = it; c.hallPrefs().edit().putBoolean("ipFixed", it).apply() })
+                        Text("📌 عنوان ثابت (بدون بحث تلقائي)")
+                    }
                     OutlinedTextField(code, { code = it; c.hallPrefs().edit().putString("hostCode", it).apply() }, Modifier.fillMaxWidth(), label = { Text("رمز الربط") }, singleLine = true)
                     Text(if (remote == null) "⚠️ غير متصل" else "✅ متصل")
                 }
@@ -594,6 +614,51 @@ fun Tables(manager: Boolean) {
 
     // تأكيد قبل أي ضغطة تغيّر طاولة مشغولة، أو تطلب ضيوفاً من الطابق
     var ask by remember { mutableStateOf<String?>(null) }
+    var sections by remember { mutableStateOf<Int?>(null) } // الطابق الذي تُغيَّر أقسامه
+    sections?.takeIf { floorMode && !offline }?.let { f ->
+        val chairs = parse(config).getOrNull(f - 1).orEmpty()
+        var chosen by remember(f) { mutableStateOf(setOf<Int>()) }
+        fun apply(young: Boolean) {
+            val request = "$f=${chosen.joinToString(",")}=${if (young) 1 else 0}"
+            scope.launch { send(ip, "$code|SECTION|$request") }
+            sections = null
+        }
+        AlertDialog(
+            onDismissRequest = { sections = null },
+            title = { Text("اختر الطاولات · الطابق $f") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("المحدد: ${chosen.size}")
+                Row {
+                    TextButton({ chosen = (1..chairs.size).toSet() }) { Text("الكل") }
+                    TextButton({ chosen = (1..chairs.size).filter { !Hall.isYouth(youth, f, it) }.toSet() }) { Text("العوائل") }
+                    TextButton({ chosen = (1..chairs.size).filter { Hall.isYouth(youth, f, it) }.toSet() }) { Text("الشباب") }
+                    TextButton({ chosen = emptySet() }) { Text("لا شيء") }
+                }
+                (1..chairs.size).chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { t ->
+                            FilterChip(t in chosen, { chosen = if (t in chosen) chosen - t else chosen + t },
+                                { Text("${Hall.num("$f-$t")} · ${if (Hall.isYouth(youth, f, t)) "شباب" else "عوائل"}") })
+                        }
+                    }
+                }
+            } },
+            confirmButton = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Btn("تحويل إلى شباب", Coming, Modifier.fillMaxWidth(), enabled = chosen.isNotEmpty()) { apply(true) }
+                Btn("تحويل إلى عوائل", Free, Modifier.fillMaxWidth(), enabled = chosen.isNotEmpty()) { apply(false) }
+                // كل محددة تنتقل إلى القسم الآخر
+                Btn("🔁 عكس المحدد", Primary, Modifier.fillMaxWidth(), enabled = chosen.isNotEmpty()) {
+                    val (young, family) = chosen.partition { Hall.isYouth(youth, f, it) }
+                    scope.launch {
+                        if (young.isNotEmpty()) send(ip, "$code|SECTION|$f=${young.joinToString(",")}=0")
+                        if (family.isNotEmpty()) send(ip, "$code|SECTION|$f=${family.joinToString(",")}=1")
+                    }
+                    sections = null
+                }
+                TextButton({ sections = null }) { Text("رجوع") }
+            } }
+        )
+    }
     ask?.takeIf { !offline && it !in coming }?.let { key ->
         val (f, t) = key.split("-")
         val time = times[key]?.let { "\nمدة الجلوس: $it دقيقة" }.orEmpty() +
@@ -623,7 +688,12 @@ fun Tables(manager: Boolean) {
                             val other = "$f-$n"
                             n != t.toInt() && other !in busy && other !in coming && other !in prep && other !in callingTables &&
                                 touches(map, f.toInt(), chairs, t.toInt(), n)
-                        }.forEach { n ->
+                        }.let { joinable ->
+                            // زر واحد، وقائمة الطاولات تظهر بعد الضغط عليه
+                            var showJoin by remember(key) { mutableStateOf(false) }
+                            if (joinable.isNotEmpty()) Btn(if (showJoin) "✕ إخفاء الدمج" else "🔗 دمج", Coming, all) { showJoin = !showJoin }
+                            if (showJoin) Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) { joinable.forEach { n ->
                             Btn("🔗 ادمج مع طاولة ${Hall.num("$f-$n")} (${chairs[t.toInt() - 1] + chairs[n - 1]} كراسي)", Free, all) {
                                 scope.launch {
                                     val reply = send(ip, "$code|JOIN|$key+$f-$n")
@@ -632,6 +702,7 @@ fun Tables(manager: Boolean) {
                                 }
                                 ask = null
                             }
+                        } }
                         }
                     }
                 }
@@ -695,6 +766,7 @@ fun Tables(manager: Boolean) {
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), shadowElevation = 4.dp) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("الطابق ${f + 1} · ${chairs.size} طاولات", style = MaterialTheme.typography.titleMedium)
+                    if (floorMode && !offline) TextButton({ sections = f + 1 }) { Text("🔁 تغيير شباب / عوائل") }
                     MapGrid(layout(map, f + 1, chairs), chairs) { id, cell ->
                         val t = id.toIntOrNull()
                         if (t == null) Marker(id, cell) else {
@@ -867,7 +939,7 @@ private fun Stat(label: String, count: Int, color: Color, modifier: Modifier) = 
 private const val COLS = 4
 
 // موضع العنصر بوحدات عرض الخريطة 1000 (x من اليسار). len طول الجدار فقط
-private data class Item(val x: Int, val y: Int, val len: Int = 500)
+private data class Item(val x: Int, val y: Int, val len: Int = 500, val scale: Int = 100, val rot: Int = 0)
 private const val TW = 250
 private const val TH = 300
 
@@ -876,7 +948,11 @@ private fun sizeOf(id: String, it: Item, chairs: List<Int>): Pair<Int, Int> = wh
     'V' -> 90 to it.len
     'D', 'W' -> TW to 150
     'K' -> 500 to TH
-    else -> TW * span(id, chairs) to TH
+    else -> {
+        val w = TW * span(id, chairs) * it.scale / 100
+        val h = TH * it.scale / 100
+        if (it.rot % 180 == 90) h to w else w to h
+    }
 }
 
 // متجاورتان: المسافة بينهما صغيرة ولا يفصلهما جدار
@@ -907,7 +983,7 @@ private fun layout(map: String, floor: Int, chairs: List<Int>): Map<String, Item
         val n = id.toIntOrNull()
         if (n != null && n !in 1..chairs.size) return@forEach
         val v = e.substringAfter("=").split(":").mapNotNull { it.toIntOrNull() }
-        if (v.size >= 2) result[id] = Item(v[0], v[1], v.getOrElse(2) { 500 })
+        if (v.size >= 2) result[id] = Item(v[0], v[1], v.getOrElse(2) { 500 }, v.getOrElse(3) { 100 }, v.getOrElse(4) { 0 })
         else if (v.size == 1) result[id] = Item(maxOf(1000 - v[0] % COLS * TW - TW * span(id, chairs), 0), v[0] / COLS * TH)
     }
     (1..chairs.size).map { "$it" }.filter { it !in result }.forEach { id ->
@@ -926,17 +1002,26 @@ private fun layout(map: String, floor: Int, chairs: List<Int>): Map<String, Item
 
 @Composable
 private fun MapGrid(items: Map<String, Item>, chairs: List<Int>, spare: Int = 0,
+                    overlay: @Composable BoxScope.(String) -> Unit = {},
                     item: @Composable BoxScope.(String, Modifier) -> Unit) {
     val height = (items.maxOfOrNull { (id, p) -> p.y + sizeOf(id, p, chairs).second } ?: TH) + spare
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val u = maxOf(maxWidth, 360.dp) / 1000
+        val base = 360.dp / 1000
         Box(Modifier.horizontalScroll(rememberScrollState())) {
             Box(Modifier.size(u * 1000, u * height), contentAlignment = AbsoluteAlignment.TopLeft) {
                 // الجدران تحت الطاولات
                 items.entries.sortedBy { it.key.first().isDigit() }.forEach { (id, p) ->
                     val (w, h) = sizeOf(id, p, chairs)
                     key(id) {
-                        Box(Modifier.absoluteOffset(u * p.x, u * p.y).size(u * w, u * h)) { item(id, Modifier.fillMaxSize()) }
+                        Box(Modifier.absoluteOffset(u * p.x, u * p.y).size(u * w, u * h), contentAlignment = Alignment.Center) {
+                            // الطاولة تُرسم بحجمها الأصلي ثم تُكبَّر وتُدار، والسحب يبقى خارج التحويل
+                            if (id.first().isDigit()) Box(Modifier.requiredSize(base * (TW * span(id, chairs)), base * TH)
+                                .graphicsLayer { val k = p.scale / 100f * (u / base); scaleX = k; scaleY = k; rotationZ = p.rot.toFloat() }) {
+                                item(id, Modifier.fillMaxSize())
+                            } else item(id, Modifier.fillMaxSize())
+                            overlay(id)
+                        }
                     }
                 }
             }
@@ -1018,7 +1103,7 @@ private fun MapEditor() {
     var items by remember(f, Hall.map, Hall.config) { mutableStateOf(layout(Hall.map, f, chairs)) }
     fun save(new: Map<String, Item>) {
         val others = Hall.map.split(",").filter { it.isNotEmpty() && !it.startsWith("$f-") }
-        Hall.map = (others + new.map { (id, p) -> "$f-$id=${p.x}:${p.y}:${p.len}" }).joinToString(",")
+        Hall.map = (others + new.map { (id, p) -> "$f-$id=${p.x}:${p.y}:${p.len}:${p.scale}:${p.rot}" }).joinToString(",")
         c.hallPrefs().edit().putString("map", Hall.map).apply()
     }
     fun add(prefix: String) {
@@ -1034,18 +1119,25 @@ private fun MapEditor() {
         listOf("H" to "+ جدار أفقي", "V" to "+ جدار عمودي", "K" to "+ مطبخ", "D" to "+ مدخل", "W" to "+ شباك")
             .forEach { (p, label) -> TextButton({ add(p) }) { Text(label) } }
     }
-    picked?.takeIf { it in items && !it.first().isDigit() }?.let { id ->
-        Row {
-            if (id.first() == 'H' || id.first() == 'V') listOf(100 to "أطول", -100 to "أقصر").forEach { (d, label) ->
-                TextButton({ items[id]?.let { p -> save(items + (id to p.copy(len = (p.len + d).coerceIn(200, 1000)))) } }) { Text(label) }
-            }
-            TextButton({ save(items - id); picked = null }) { Text("حذف المحدد") }
-        }
+    // صف أزرار واحد ظاهر دائماً، حتى لا تقفز الخريطة عند تحديد عنصر
+    val sel = picked?.takeIf { it in items }
+    val isTable = sel?.first()?.isDigit() == true
+    val isWall = sel?.first() == 'H' || sel?.first() == 'V'
+    fun change(edit: (Item) -> Item) {
+        val id = sel ?: return
+        val p = edit(items.getValue(id))
+        save(items + (id to p.copy(x = p.x.coerceIn(0, maxOf(1000 - sizeOf(id, p, chairs).first, 0)))))
     }
-    MapGrid(items, chairs, spare = TH) { id, cell ->
-        val t = id.toIntOrNull()
-        if (t == null) Marker(id, cell, picked == id)
-        else TableShape(Hall.num("$f-$t"), chairs[t - 1], if (picked == id) "✋ محددة" else "", "", Color(0xFF475569), cell) {}
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
+        TextButton({ change { it.copy(scale = (it.scale + 10).coerceAtMost(150)) } }, enabled = isTable) { Text("➕ تكبير") }
+        TextButton({ change { it.copy(scale = (it.scale - 10).coerceAtLeast(60)) } }, enabled = isTable) { Text("➖ تصغير") }
+        TextButton({ change { it.copy(rot = (it.rot + 45) % 360) } }, enabled = isTable) { Text("⟳ تدوير") }
+        TextButton({ change { it.copy(scale = 100, rot = 0) } }, enabled = isTable) { Text("الأصلي") }
+        TextButton({ change { it.copy(len = (it.len + 100).coerceAtMost(1000)) } }, enabled = isWall) { Text("أطول") }
+        TextButton({ change { it.copy(len = (it.len - 100).coerceAtLeast(200)) } }, enabled = isWall) { Text("أقصر") }
+        TextButton({ sel?.let { save(items - it) }; picked = null }, enabled = sel != null && !isTable) { Text("حذف") }
+    }
+    MapGrid(items, chairs, spare = TH, overlay = { id ->
         // طبقة شفافة تلتقط السحب واللمس
         Box(Modifier.matchParentSize()
             .pointerInput(id, f, Hall.map, Hall.config) {
@@ -1070,7 +1162,11 @@ private fun MapEditor() {
                     items = items + (id to p.copy(x = x.toInt(), y = y.toInt()))
                 }
             }
-            .clickable { picked = id })
+            .clickable(remember { MutableInteractionSource() }, indication = null) { picked = id })
+    }) { id, cell ->
+        val t = id.toIntOrNull()
+        if (t == null) Marker(id, cell, picked == id)
+        else TableShape(Hall.num("$f-$t"), chairs[t - 1], if (picked == id) "✋ محددة" else "", "", Color(0xFF475569), cell) {}
     }
 }
 
@@ -1118,7 +1214,7 @@ class AlertService : Service() {
                     reply = send(prefs.getString("hostIp", "")!!, "${prefs.getString("hostCode", "")}|GET|-")
                     val manager = getSystemService(NotificationManager::class.java)
                     // يعمل والشاشة مغلقة أيضاً؛ المحاولة التالية تستعمل العنوان الجديد
-                    if (reply == null) { if (misses++ % 5 == 0) findHost(prefs.getString("hostCode", "")!!)?.let { prefs.edit().putString("hostIp", it).apply() } }
+                    if (reply == null) { if (misses++ % 5 == 0 && !prefs.getBoolean("ipFixed", false)) findHost(prefs.getString("hostCode", "")!!)?.let { prefs.edit().putString("hostIp", it).apply() } }
                     else misses = 0
                     if (reply != null) { connected = true; fails = 0; manager.cancel(999) }
                     // بعد ثلاث محاولات فاشلة، ثم يتكرر ما دام الانقطاع مستمراً
