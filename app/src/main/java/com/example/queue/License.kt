@@ -139,7 +139,7 @@ fun Context.loadLicense() {
     USED = prefs().getInt("used", 0)
     LICENSED = prefs().getString("license", null)?.let { it == JOKER_MARK || verify(deviceId(this), it) } ?: false
     // بعد حذف التطبيق: استعد الترخيص والعدّاد من النسخة الخارجية
-    if (!LICENSED || USED == 0 || !prefs().contains("floor_start")) restoreExternal()
+    if (!LICENSED || USED == 0 || !prefs().contains("floor_license")) restoreExternal()
     if (LICENSED || USED > 0) saveExternal()
 }
 
@@ -153,8 +153,7 @@ fun Context.activate(code: String): Boolean {
     return true
 }
 
-// الجهاز الفرعي: تجربة 3 أيام، ثم كود خاص به (توقيع "F:رقم الجهاز") لا يفتح نسخة الاستقبال
-private const val FLOOR_TRIAL_MS = 3 * 24 * 60 * 60 * 1000L
+// الجهاز الفرعي: كود خاص به (توقيع "F:رقم الجهاز") لا يفتح نسخة الاستقبال
 
 private fun Context.verifyFloor(code: String) = verify("F:" + deviceId(this), code)
 
@@ -162,20 +161,8 @@ fun Context.floorLicensed(): Boolean = LICENSED || prefs().getString("floor_lice
     it == JOKER_MARK || it.isNotEmpty() && verifyFloor(it)
 }
 
-fun Context.floorAllowed(): Boolean {
-    if (floorLicensed()) return true
-    val now = System.currentTimeMillis()
-    var start = prefs().getLong("floor_start", 0)
-    if (start == 0L) {
-        start = now
-        prefs().edit().putLong("floor_start", now).apply()
-        saveExternal()
-    }
-    // أكبر وقت شوهد، حتى لا يُمدَّد الاختبار بإرجاع ساعة الهاتف
-    val seen = maxOf(now, prefs().getLong("floor_seen", 0))
-    prefs().edit().putLong("floor_seen", seen).apply()
-    return seen - start < FLOOR_TRIAL_MS
-}
+// لا تجربة: الجهاز الفرعي لا يعمل إلا بعد التفعيل
+fun Context.floorAllowed(): Boolean = floorLicensed()
 
 fun Context.activateFloor(input: String): Boolean {
     val clean = input.filterNot { it.isWhitespace() }
@@ -193,7 +180,7 @@ fun FloorLock(onActivated: () -> Unit, onSwitch: () -> Unit) {
     var code by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("انتهت تجربة الجهاز الفرعي (3 أيام)", fontWeight = FontWeight.Bold)
+        Text("الجهاز الفرعي يحتاج إلى تفعيل", fontWeight = FontWeight.Bold)
         Text("أرسل رقم الجهاز إلى شركة المسار الذهبي لتحصل على كود التفعيل:")
         Text(id)
         Btn("📋 نسخ", Gray, Modifier.fillMaxWidth()) {
