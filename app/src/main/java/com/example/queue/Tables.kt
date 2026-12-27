@@ -18,6 +18,9 @@ import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -836,55 +839,78 @@ private fun Stat(label: String, count: Int, color: Color, modifier: Modifier) = 
 
 private const val COLS = 4
 
-// هل الطاولتان متجاورتان في خريطة الطابق؟
+// موضع العنصر بوحدات عرض الخريطة 1000 (x من اليسار). len طول الجدار فقط
+private data class Item(val x: Int, val y: Int, val len: Int = 500)
+private const val TW = 250
+private const val TH = 300
+
+private fun sizeOf(id: String, it: Item, chairs: List<Int>): Pair<Int, Int> = when (id.first()) {
+    'H' -> it.len to 90
+    'V' -> 90 to it.len
+    'D', 'W' -> TW to 150
+    'K' -> 500 to TH
+    else -> TW * span(id, chairs) to TH
+}
+
+// متجاورتان: المسافة بينهما صغيرة ولا يفصلهما جدار
 private fun touches(map: String, floor: Int, chairs: List<Int>, i: Int, j: Int): Boolean {
-    val cells = layout(map, floor, chairs)
-    val x = cells.getValue("$i"); val y = cells.getValue("$j")
-    val xs = x % COLS until x % COLS + span("$i", chairs); val ys = y % COLS until y % COLS + span("$j", chairs)
-    return if (x / COLS == y / COLS) xs.last + 1 == ys.first || ys.last + 1 == xs.first
-        else kotlin.math.abs(x / COLS - y / COLS) == 1 && xs.any { it in ys }
+    val all = layout(map, floor, chairs)
+    fun rect(id: String) = all.getValue(id).let { p -> sizeOf(id, p, chairs).let { (w, h) -> intArrayOf(p.x, p.y, p.x + w, p.y + h) } }
+    val a = rect("$i"); val b = rect("$j")
+    val dx = maxOf(a[0], b[0]) - minOf(a[2], b[2])
+    val dy = maxOf(a[1], b[1]) - minOf(a[3], b[3])
+    val near = (dy < 0 && dx <= 120) || (dx < 0 && dy <= 120)
+    val walled = all.keys.filter { it.first() == 'H' || it.first() == 'V' }.any { id ->
+        val w = rect(id)
+        val cx = (w[0] + w[2]) / 2; val cy = (w[1] + w[3]) / 2
+        if (id.first() == 'V') cx in minOf(a[0] + a[2], b[0] + b[2]) / 2..maxOf(a[0] + a[2], b[0] + b[2]) / 2 && w[1] < minOf(a[3], b[3]) && w[3] > maxOf(a[1], b[1])
+        else cy in minOf(a[1] + a[3], b[1] + b[3]) / 2..maxOf(a[1] + a[3], b[1] + b[3]) / 2 && w[0] < minOf(a[2], b[2]) && w[2] > maxOf(a[0], b[0])
+    }
+    return near && !walled
 }
 private val Prep = Color(0xFF7C3AED)
 private val Booked = Color(0xFF0369A1)
 private fun span(id: String, chairs: List<Int>) = if ((id.toIntOrNull()?.let { chairs.getOrNull(it - 1) } ?: 0) >= 6) 2 else 1
 
-// أماكن عناصر الطابق: المحفوظة أولاً، ثم توضع بقية الطاولات في أول خانة فارغة
-private fun layout(map: String, floor: Int, chairs: List<Int>): Map<String, Int> {
-    val result = mutableMapOf<String, Int>()
-    val used = mutableSetOf<Int>()
-    fun put(id: String, cell: Int): Boolean {
-        val cells = cell until cell + span(id, chairs)
-        if (cell % COLS + span(id, chairs) > COLS || cells.any { it in used }) return false
-        used.addAll(cells); result[id] = cell
-        return true
-    }
-    map.split(",").filter { it.startsWith("$floor-") && "=" in it }.forEach {
-        val id = it.substringAfter("-").substringBefore("=")
+// المحفوظة أولاً (والقديمة برقم الخانة تُحوَّل)، ثم توضع بقية الطاولات في أول مكان فارغ
+private fun layout(map: String, floor: Int, chairs: List<Int>): Map<String, Item> {
+    val result = mutableMapOf<String, Item>()
+    map.split(",").filter { it.startsWith("$floor-") && "=" in it }.forEach { e ->
+        val id = e.substringAfter("-").substringBefore("=")
         val n = id.toIntOrNull()
-        if (n == null || n in 1..chairs.size) put(id, it.substringAfter("=").toInt())
+        if (n != null && n !in 1..chairs.size) return@forEach
+        val v = e.substringAfter("=").split(":").mapNotNull { it.toIntOrNull() }
+        if (v.size >= 2) result[id] = Item(v[0], v[1], v.getOrElse(2) { 500 })
+        else if (v.size == 1) result[id] = Item(maxOf(1000 - v[0] % COLS * TW - TW * span(id, chairs), 0), v[0] / COLS * TH)
     }
-    (1..chairs.size).map { "$it" }.filter { it !in result }.forEach { id -> var cell = 0; while (!put(id, cell)) cell++ }
+    (1..chairs.size).map { "$it" }.filter { it !in result }.forEach { id ->
+        val w = TW * span(id, chairs)
+        var cell = 0
+        while (true) {
+            val x = 1000 - cell % COLS * TW - w
+            val y = cell / COLS * TH
+            if (x >= 0 && result.none { (o, p) -> sizeOf(o, p, chairs).let { (ow, oh) ->
+                    x < p.x + ow && p.x < x + w && y < p.y + oh && p.y < y + TH } }) { result[id] = Item(x, y); break }
+            cell++
+        }
+    }
     return result
 }
 
 @Composable
-private fun MapGrid(items: Map<String, Int>, chairs: List<Int>, onEmpty: ((Int) -> Unit)? = null, item: @Composable (String, Modifier) -> Unit) {
-    val last = items.entries.maxOfOrNull { it.value } ?: 0
-    val rows = last / COLS + if (onEmpty == null) 1 else 3 // صفان فارغان للترتيب
-    repeat(rows) { r ->
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-            var col = 0
-            while (col < COLS) {
-                val cell = r * COLS + col
-                val id = items.entries.firstOrNull { it.value == cell }?.key
-                if (id != null) {
-                    val w = span(id, chairs)
-                    item(id, Modifier.weight(w.toFloat())); col += w
-                } else {
-                    Box(Modifier.weight(1f).height(if (onEmpty == null) 76.dp else 56.dp)
-                        .then(if (onEmpty == null) Modifier else Modifier.clip(RoundedCornerShape(10.dp))
-                            .background(Color.Gray.copy(alpha = .15f)).clickable { onEmpty(cell) }))
-                    col++
+private fun MapGrid(items: Map<String, Item>, chairs: List<Int>, spare: Int = 0,
+                    item: @Composable BoxScope.(String, Modifier) -> Unit) {
+    val height = (items.maxOfOrNull { (id, p) -> p.y + sizeOf(id, p, chairs).second } ?: TH) + spare
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val u = maxOf(maxWidth, 360.dp) / 1000
+        Box(Modifier.horizontalScroll(rememberScrollState())) {
+            Box(Modifier.size(u * 1000, u * height), contentAlignment = AbsoluteAlignment.TopLeft) {
+                // الجدران تحت الطاولات
+                items.entries.sortedBy { it.key.first().isDigit() }.forEach { (id, p) ->
+                    val (w, h) = sizeOf(id, p, chairs)
+                    key(id) {
+                        Box(Modifier.absoluteOffset(u * p.x, u * p.y).size(u * w, u * h)) { item(id, Modifier.fillMaxSize()) }
+                    }
                 }
             }
         }
@@ -935,15 +961,24 @@ private fun DrawScope.drawChairs(count: Int, color: Color) {
 }
 
 @Composable
-private fun Marker(id: String, modifier: Modifier, selected: Boolean = false, onClick: (() -> Unit)? = null) {
-    Box(modifier.height(56.dp).clip(RoundedCornerShape(8.dp))
-        .background(if (id == "D") Color(0xFF92400E) else Color(0xFF0369A1))
-        .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick)), contentAlignment = Alignment.Center) {
-        Text((if (selected) "✋ " else "") + if (id == "D") "🚪 مدخل" else "🪟 شباك", color = Color.White, fontSize = 11.sp)
+private fun Marker(id: String, modifier: Modifier, selected: Boolean = false) {
+    val kind = id.first()
+    if (kind == 'H' || kind == 'V') {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Box((if (kind == 'H') Modifier.fillMaxWidth().height(10.dp) else Modifier.fillMaxHeight().width(10.dp))
+                .clip(RoundedCornerShape(3.dp)).background(if (selected) Color(0xFFEA580C) else Color(0xFF334155)))
+        }
+        return
+    }
+    Box(modifier.padding(2.dp).clip(RoundedCornerShape(8.dp))
+        .background(when (kind) { 'D' -> Color(0xFF92400E); 'K' -> Color(0xFF78716C); else -> Color(0xFF0369A1) }),
+        contentAlignment = Alignment.Center) {
+        Text((if (selected) "✋ " else "") + when (kind) { 'D' -> "🚪 مدخل"; 'K' -> "🍳 المطبخ"; else -> "🪟 شباك" },
+            color = Color.White, fontSize = 12.sp)
     }
 }
 
-// ترتيب الخريطة: اضغط عنصراً ثم خانة فارغة لنقله
+// ترتيب الخريطة: اسحب أي عنصر بإصبعك إلى مكانه
 @Composable
 private fun MapEditor() {
     val c = LocalContext.current
@@ -953,37 +988,62 @@ private fun MapEditor() {
     var picked by remember { mutableStateOf<String?>(null) }
     val f = floor.coerceAtMost(floors.size)
     val chairs = floors[f - 1]
-    val items = layout(Hall.map, f, chairs)
-    fun save(new: Map<String, Int>) {
+    var items by remember(f, Hall.map, Hall.config) { mutableStateOf(layout(Hall.map, f, chairs)) }
+    fun save(new: Map<String, Item>) {
         val others = Hall.map.split(",").filter { it.isNotEmpty() && !it.startsWith("$f-") }
-        Hall.map = (others + new.map { "$f-${it.key}=${it.value}" }).joinToString(",")
+        Hall.map = (others + new.map { (id, p) -> "$f-$id=${p.x}:${p.y}:${p.len}" }).joinToString(",")
         c.hallPrefs().edit().putString("map", Hall.map).apply()
     }
-    fun add(id: String) {
-        var cell = 0
-        while (items.any { cell in it.value until it.value + span(it.key, chairs) }) cell++
-        save(items + (id to cell))
+    fun add(prefix: String) {
+        val id = if (prefix == "D" || prefix == "K") prefix else "$prefix${(1..99).first { "$prefix$it" !in items }}"
+        if (id !in items) save(items + (id to Item(250, items.maxOfOrNull { (o, p) -> p.y + sizeOf(o, p, chairs).second } ?: 0)))
+        picked = id
     }
-    Text("اضغط عنصراً ثم خانة فارغة")
+    Text("اسحب العنصر بإصبعك إلى مكانه")
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         (1..floors.size).forEach { n -> FilterChip(f == n, { floor = n; picked = null }, { Text("طابق $n") }) }
     }
-    Row {
-        TextButton({ if ("D" !in items) add("D") }) { Text("+ مدخل") }
-        TextButton({ add("W${(1..99).first { "W$it" !in items }}") }) { Text("+ شباك") }
-        picked?.takeIf { it.toIntOrNull() == null }?.let { id -> TextButton({ save(items - id); picked = null }) { Text("حذف المحدد") } }
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
+        listOf("H" to "+ جدار أفقي", "V" to "+ جدار عمودي", "K" to "+ مطبخ", "D" to "+ مدخل", "W" to "+ شباك")
+            .forEach { (p, label) -> TextButton({ add(p) }) { Text(label) } }
     }
-    MapGrid(items, chairs, onEmpty = { cell ->
-        picked?.let { id ->
-            val width = span(id, chairs)
-            val free = cell % COLS + width <= COLS && (items - id).none { (other, at) ->
-                cell < at + span(other, chairs) && at < cell + width }
-            if (free) { save(items + (id to cell)); picked = null }
+    picked?.takeIf { it in items && !it.first().isDigit() }?.let { id ->
+        Row {
+            if (id.first() == 'H' || id.first() == 'V') listOf(100 to "أطول", -100 to "أقصر").forEach { (d, label) ->
+                TextButton({ items[id]?.let { p -> save(items + (id to p.copy(len = (p.len + d).coerceIn(200, 1000)))) } }) { Text(label) }
+            }
+            TextButton({ save(items - id); picked = null }) { Text("حذف المحدد") }
         }
-    }) { id, cell ->
+    }
+    MapGrid(items, chairs, spare = TH) { id, cell ->
         val t = id.toIntOrNull()
-        if (t == null) Marker(id, cell, picked == id) { picked = id }
-        else TableShape(t, chairs[t - 1], if (picked == id) "✋ محددة" else "", "", Color(0xFF475569), cell) { picked = id }
+        if (t == null) Marker(id, cell, picked == id)
+        else TableShape(t, chairs[t - 1], if (picked == id) "✋ محددة" else "", "", Color(0xFF475569), cell) {}
+        // طبقة شفافة تلتقط السحب واللمس
+        Box(Modifier.matchParentSize()
+            .pointerInput(id, f, Hall.map, Hall.config) {
+                var x = 0f; var y = 0f; var unit = 1f
+                detectDragGestures(
+                    onDragStart = {
+                        picked = id
+                        val p = items.getValue(id)
+                        x = p.x.toFloat(); y = p.y.toFloat()
+                        unit = size.width.toFloat() / sizeOf(id, p, chairs).first
+                    },
+                    onDragEnd = {
+                        val p = items.getValue(id)
+                        save(items + (id to p.copy(x = (p.x + 12) / 25 * 25, y = (p.y + 12) / 25 * 25)))
+                    },
+                    onDragCancel = { items = layout(Hall.map, f, chairs) }
+                ) { change, drag ->
+                    change.consume()
+                    val p = items.getValue(id)
+                    x = (x + drag.x / unit).coerceIn(0f, (1000 - sizeOf(id, p, chairs).first).toFloat())
+                    y = (y + drag.y / unit).coerceIn(0f, 4000f)
+                    items = items + (id to p.copy(x = x.toInt(), y = y.toInt()))
+                }
+            }
+            .clickable { picked = id })
     }
 }
 
