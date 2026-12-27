@@ -573,6 +573,7 @@ fun Tables(manager: Boolean) {
             }
             if (floorMode) {
                 SetupCard("📶 الربط بالاستقبال") {
+                    SoundPicker()
                     OutlinedTextField(ip, { ip = it; c.hallPrefs().edit().putString("hostIp", it).apply() }, Modifier.fillMaxWidth(), label = { Text("عنوان الجهاز الرئيسي (يُكتشف تلقائياً)") }, singleLine = true)
                     var fixedIp by remember { mutableStateOf(c.hallPrefs().getBoolean("ipFixed", false)) }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -591,6 +592,7 @@ fun Tables(manager: Boolean) {
                     listOf("الطوابق", "الخريطة", "الربط").forEachIndexed { n, name -> FilterChip(section == n, { section = n }, { Text(name) }) }
                 }
                 if (!manager || section == 2) SetupCard("📶 ربط أجهزة الطوابق") {
+                    SoundPicker()
                     Text("العنوان")
                     Text(myIp(), style = MaterialTheme.typography.headlineSmall)
                     Text("رمز الربط")
@@ -1241,7 +1243,7 @@ class AlertService : Service() {
                         manager.cancel(999)
                         manager.notify(999, note("نداء", "⚠️ انقطع الاتصال بالاستقبال", 4))
                         val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
-                        tone.startTone(ToneGenerator.TONE_SUP_ERROR, 2000)
+                        if (!soundMuted()) tone.startTone(ToneGenerator.TONE_SUP_ERROR, 2000)
                         launch { delay(2500); tone.release() }
                     }
                     now = reply?.getOrNull(4)?.split(",")?.filter { "=" in it && it.startsWith("$mine-") }?.toSet()
@@ -1255,9 +1257,7 @@ class AlertService : Service() {
                         val title = if ("=" in item) "🚶 دور ${item.substringAfter("=")} قادم · طابق $f طاولة ${Hall.num(item.substringBefore("="))}"
                             else "🔔 طابق $f طاولة ${Hall.num(item.substringBefore("="))} يطلب ضيوفاً"
                         getSystemService(NotificationManager::class.java).notify(item.hashCode(), note("نداء", title, 4))
-                        val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
-                        tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 1500)
-                        launch { delay(2000); tone.release() }
+                        alertSound()
                     }
                     seen = now
                 }
@@ -1274,7 +1274,7 @@ class AlertService : Service() {
                         getSystemService(NotificationManager::class.java).notify("book$key".hashCode(),
                             note("نداء", "🗓 حجز بعد ${due[key]} د · طابق $f طاولة ${Hall.num(key)}", 4))
                         val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
-                        tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 1000)
+                        if (!soundMuted()) tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 1000)
                         launch { delay(1500); tone.release() }
                     }
                     reminded = due.keys

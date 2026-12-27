@@ -769,7 +769,7 @@ fun ExpiryAlert(list: List<Ticket>) {
                     if (t.status == Status.CALLED &&
                         System.currentTimeMillis() >= called + GRACE_MINUTES * 60_000 &&
                         alerted.add(t.id to called)) {
-                        tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 1500)
+                        context.alertSound(AudioManager.STREAM_MUSIC)
                         Toast.makeText(context, "انتهت مهلة الدور ${t.number}", Toast.LENGTH_LONG).show()
                     }
                 }
