@@ -310,14 +310,11 @@ fun waitFor(list: List<Ticket>, reserved: List<Ticket>, id: Long?, people: Int, 
         reserved.filter { it.id !in Hall.booked }.map { Triple(maxOf(Hall.minutesTo(it.reservedFor), 0), it.people, it.family) })
 }
 
-private fun myIp() = runCatching {
-    NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
-        .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
-}.getOrNull() ?: "غير متصل بالواي فاي"
+private fun myIp() = LocalWifi.localIps().firstOrNull() ?: "غير متصل بالواي فاي"
 
 private suspend fun send(ip: String, line: String): List<String>? = withContext(Dispatchers.IO) {
     runCatching {
-        Socket().use { s ->
+        LocalWifi.socket(ip.trim()).use { s ->
             s.connect(InetSocketAddress(ip.trim(), PORT), 5000); s.soTimeout = 6000
             s.getOutputStream().write("$line\n".toByteArray())
             s.getInputStream().bufferedReader().readLine()?.split("|")
@@ -328,15 +325,12 @@ private suspend fun send(ip: String, line: String): List<String>? = withContext(
 // يبحث عن الاستقبال في كل شبكة محلية متصل بها الجهاز؛ لا يرد إلا من يطابق رمزه
 private suspend fun findHost(code: String): String? = withContext(Dispatchers.IO) {
     if (code.isBlank()) return@withContext null
-    val prefixes = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
-            .filter { it is Inet4Address && it.isSiteLocalAddress }.map { it.hostAddress!!.substringBeforeLast(".") }.distinct()
-    }.getOrDefault(emptyList())
+    val prefixes = LocalWifi.localIps().map { it.substringBeforeLast(".") }.distinct()
     prefixes.firstNotNullOfOrNull { prefix ->
         (1..254).map { n ->
             async {
                 runCatching {
-                    Socket().use { s ->
+                    LocalWifi.socket("$prefix.$n").use { s ->
                         s.connect(InetSocketAddress("$prefix.$n", PORT), 1500); s.soTimeout = 5000
                         s.getOutputStream().write("$code|GET|-\n".toByteArray())
                         "$prefix.$n".takeIf { s.getInputStream().bufferedReader().readLine()?.contains("|") == true }
@@ -1213,6 +1207,7 @@ class AlertService : Service() {
     @Suppress("DEPRECATION")
     override fun onCreate() {
         super.onCreate()
+        LocalWifi.start(this)
         val n = note("الربط", "طابور المطعم: التنبيهات تعمل", 2)
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         else startForeground(1, n)

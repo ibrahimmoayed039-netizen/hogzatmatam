@@ -92,6 +92,7 @@ class QueueViewModel(app: Application) : AndroidViewModel(app) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LocalWifi.start(this)
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         NIGHT = prefs.getBoolean("night", false)
         FONT = prefs.getFloat("font", 1f)
