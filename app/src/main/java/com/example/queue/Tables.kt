@@ -1,5 +1,8 @@
 package com.example.queue
 
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -124,9 +127,9 @@ object Hall {
     private fun saveComing(c: Context) = c.hallPrefs().edit()
         .putString("coming", coming.entries.joinToString(",") { "${it.key}=${it.value}" }).apply()
     var assigned = mapOf<Int, Long>() // رقم الدور -> وقت تحديد طاولته
-    var joined by mutableStateOf(setOf<String>()) // طاولتان مدمجتان "1-2+1-3"
+    var joined by mutableStateOf(setOf<String>()) // مجموعة مدمجة "1-2+1-3+1-4"
     private fun saveJoined(c: Context, new: Set<String>) { joined = new; c.hallPrefs().edit().putStringSet("joined", new).apply() }
-    fun partner(key: String): String? = joined.map { it.split("+") }.firstOrNull { key in it }?.firstOrNull { it != key }
+    fun partners(key: String): List<String> = joined.map { it.split("+") }.firstOrNull { key in it }.orEmpty() - key
     // أزواج فارغة متجاورة في الخريطة تكفي العدد معاً، الأقل كراسي أولاً
     fun pairs(people: Int, family: Boolean, forId: Long): List<Triple<String, String, Int>> {
         val open = free(1, family, forId).toMap()
@@ -138,13 +141,13 @@ object Hall {
             } }
         }.sortedBy { it.third }
     }
-    fun assign(c: Context, key: String, number: Int, second: String) {
-        if (key in busy) mark(c, key, false)
-        if (second in busy) mark(c, second, false)
-        saveJoined(c, joined + "$key+$second")
+    fun assign(c: Context, key: String, number: Int, second: String, vararg more: String) {
+        val group = listOf(key, second) + more
+        group.forEach { if (it in busy) mark(c, it, false) }
+        saveJoined(c, joined + group.joinToString("+"))
         assigned = assigned + (number to System.currentTimeMillis())
         c.hallPrefs().edit().putString("assigned", assigned.entries.joinToString(",") { "${it.key}=${it.value}" }).apply()
-        listOf(key, second).forEach { ready(c, it); calls.remove(it); coming = coming + (it to number) }
+        group.forEach { ready(c, it); calls.remove(it); coming = coming + (it to number) }
         saveComing(c)
     }
     fun assign(c: Context, key: String, number: Int) {
@@ -223,10 +226,10 @@ object Hall {
     }
     // المدمجتان تتغيران معاً، وتُحسب الجلسة مرة واحدة، وينفك الدمج عند التفريغ
     fun mark(c: Context, key: String, full: Boolean) {
-        val other = partner(key)
+        val others = partners(key)
         markOne(c, key, full, true)
-        if (other != null) {
-            markOne(c, other, full, false)
+        if (others.isNotEmpty()) {
+            others.forEach { markOne(c, it, full, false) }
             if (!full) saveJoined(c, joined.filterNot { key in it.split("+") }.toSet())
         }
     }
@@ -283,7 +286,7 @@ object Hall {
                                 calls.add(p[2])
                             }
                             if (p[1] == "JOIN") p[2].split("+").let { two ->
-                                if (two.size == 2 && two.all { it !in busy && it !in coming && it !in prep } && calls.none { c -> c.split("+").any { it in two } }) calls.add(p[2])
+                                if (two.size >= 2 && two.all { it !in busy && it !in coming && it !in prep } && calls.none { c -> c.split("+").any { it in two } }) calls.add(p[2])
                             }
                             if (p[1] == "SEAT" && p[2] in coming) mark(app, p[2], true)
                             if (p[1] == "BUSY") mark(app, p[2], true)
@@ -310,11 +313,14 @@ fun waitFor(list: List<Ticket>, reserved: List<Ticket>, id: Long?, people: Int, 
         reserved.filter { it.id !in Hall.booked }.map { Triple(maxOf(Hall.minutesTo(it.reservedFor), 0), it.people, it.family) })
 }
 
-private fun myIp() = LocalWifi.localIps().firstOrNull() ?: "غير متصل بالواي فاي"
+private fun myIp() = runCatching {
+    NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
+        .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+}.getOrNull() ?: "غير متصل بالواي فاي"
 
 private suspend fun send(ip: String, line: String): List<String>? = withContext(Dispatchers.IO) {
     runCatching {
-        LocalWifi.socket(ip.trim()).use { s ->
+        Socket().use { s ->
             s.connect(InetSocketAddress(ip.trim(), PORT), 5000); s.soTimeout = 6000
             s.getOutputStream().write("$line\n".toByteArray())
             s.getInputStream().bufferedReader().readLine()?.split("|")
@@ -325,12 +331,15 @@ private suspend fun send(ip: String, line: String): List<String>? = withContext(
 // يبحث عن الاستقبال في كل شبكة محلية متصل بها الجهاز؛ لا يرد إلا من يطابق رمزه
 private suspend fun findHost(code: String): String? = withContext(Dispatchers.IO) {
     if (code.isBlank()) return@withContext null
-    val prefixes = LocalWifi.localIps().map { it.substringBeforeLast(".") }.distinct()
+    val prefixes = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
+            .filter { it is Inet4Address && it.isSiteLocalAddress }.map { it.hostAddress!!.substringBeforeLast(".") }.distinct()
+    }.getOrDefault(emptyList())
     prefixes.firstNotNullOfOrNull { prefix ->
         (1..254).map { n ->
             async {
                 runCatching {
-                    LocalWifi.socket("$prefix.$n").use { s ->
+                    Socket().use { s ->
                         s.connect(InetSocketAddress("$prefix.$n", PORT), 1500); s.soTimeout = 5000
                         s.getOutputStream().write("$code|GET|-\n".toByteArray())
                         "$prefix.$n".takeIf { s.getInputStream().bufferedReader().readLine()?.contains("|") == true }
@@ -370,25 +379,25 @@ fun TableAlert(vm: QueueViewModel, list: List<Ticket>) {
 @Composable
 private fun JoinAlert(vm: QueueViewModel, list: List<Ticket>, call: String) {
     val c = LocalContext.current
-    val (a, b) = call.split("+")
-    val f = a.substringBefore("-").toInt()
+    val group = call.split("+")
+    val f = group[0].substringBefore("-").toInt()
     val chairs = parse(Hall.config).getOrNull(f - 1).orEmpty()
-    val seats = listOf(a, b).map { chairs.getOrNull(it.substringAfter("-").toInt() - 1) ?: 0 }
-    val still = listOf(a, b).none { it in Hall.busy || it in Hall.coming || it in Hall.prep }
+    val seats = group.map { chairs.getOrNull(it.substringAfter("-").toInt() - 1) ?: 0 }
+    val still = group.none { it in Hall.busy || it in Hall.coming || it in Hall.prep }
     // أول منتظر لا تكفيه إحداهما وحدها ويكفيه عددهما معاً
     val next = if (!still) null else list.firstOrNull { t ->
         t.status == Status.WAITING && t.people > seats.max() && t.people <= seats.sum() &&
-            listOf(a, b).all { k -> Hall.fits(k, t.family) && (Hall.held(k) == null || Hall.held(k) == t.id) }
+            group.all { k -> Hall.fits(k, t.family) && (Hall.held(k) == null || Hall.held(k) == t.id) }
     }
     fun take(t: Ticket, status: Status) {
         vm.update(if (status == Status.CALLED) t.copy(status = status, calledAt = System.currentTimeMillis()) else t.copy(status = status))
-        Hall.calls.remove(call); Hall.assign(c, a, t.number, b)
+        Hall.calls.remove(call); Hall.assign(c, group[0], t.number, group[1], *group.drop(2).toTypedArray())
     }
     AlertDialog(
         onDismissRequest = {},
-        title = { Text("🔗 الطابق $f يطلب دمج طاولتين") },
-        text = { Text("طاولة ${Hall.num(a)} + ${Hall.num(b)} (${seats.sum()} كراسي)\n" + when {
-            !still -> "لم تعد الطاولتان فارغتين"
+        title = { Text("🔗 الطابق $f يطلب دمج ${group.size} طاولات") },
+        text = { Text("طاولة ${group.joinToString(" + ") { "${Hall.num(it)}" }} (${seats.sum()} كراسي)\n" + when {
+            !still -> "لم تعد الطاولات فارغة"
             next == null -> "لا توجد عائلة منتظرة تحتاج الدمج"
             else -> "التالي: دور ${next.number} ${next.name} (${next.people} أشخاص)"
         }) },
@@ -678,7 +687,7 @@ fun Tables(manager: Boolean) {
             title = { Text("الطابق $f · طاولة ${Hall.num(key)}") },
             text = { Text(when {
                 key in prep -> "انتهى التحضير والطاولة جاهزة؟"
-                key in busy -> "الطاولة مشغولة.$time" + (if (floorMode) "" else Hall.partner(key)?.let { " مدمجة مع طاولة ${Hall.num(it)}." }.orEmpty())
+                key in busy -> "الطاولة مشغولة.$time" + (if (floorMode) "" else Hall.partners(key).let { p -> if (p.isEmpty()) "" else " مدمجة مع طاولة ${p.joinToString("، ") { "${Hall.num(it)}" }}." })
                 else -> "الطاولة فارغة.$time"
             }) },
             confirmButton = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -698,25 +707,50 @@ fun Tables(manager: Boolean) {
                         Btn("🪑 جلسوا", Busy, all) { act("BUSY") { Hall.mark(c, key, true) } }
                         if (floorMode) Btn("🔔 اطلب ضيوفاً", Free, all) { act("CALL") {} }
                         val chairs = parse(config).getOrNull(f.toInt() - 1).orEmpty()
-                        if (floorMode && t.toInt() <= chairs.size && key !in callingTables) (1..chairs.size).filter { n ->
-                            val other = "$f-$n"
-                            n != t.toInt() && other !in busy && other !in coming && other !in prep && other !in callingTables &&
-                                touches(map, f.toInt(), chairs, t.toInt(), n)
-                        }.let { joinable ->
-                            // زر واحد، وقائمة الطاولات تظهر بعد الضغط عليه
-                            var showJoin by remember(key) { mutableStateOf(false) }
-                            if (joinable.isNotEmpty()) Btn(if (showJoin) "✕ إخفاء الدمج" else "🔗 دمج", Coming, all) { showJoin = !showJoin }
-                            if (showJoin) Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)) { joinable.forEach { n ->
-                            Btn("🔗 ادمج مع طاولة ${Hall.num("$f-$n")} (${chairs[t.toInt() - 1] + chairs[n - 1]} كراسي)", Free, all) {
-                                scope.launch {
-                                    val reply = send(ip, "$code|JOIN|$key+$f-$n")
-                                    if (reply != null) remote = reply
-                                    android.widget.Toast.makeText(c, if (reply == null) "لم يصل طلب الدمج. لا تلصق الطاولتين" else "أُرسل للاستقبال. انتظر رقم الدور على الطاولتين", android.widget.Toast.LENGTH_LONG).show()
-                                }
-                                ask = null
+                        if (floorMode && t.toInt() <= chairs.size && key !in callingTables) {
+                            val me = t.toInt()
+                            val open = (1..chairs.size).filter { n ->
+                                val other = "$f-$n"
+                                n != me && other !in busy && other !in coming && other !in prep && other !in callingTables
                             }
-                        } }
+                            // ما يلامس المجموعة المختارة، مباشرة أو عبر طاولة منها
+                            fun reach(from: Set<Int>) = open.filter { n -> (from + me).any { touches(map, f.toInt(), chairs, it, n) } }
+                            var showJoin by remember(key) { mutableStateOf(false) }
+                            var chosen by remember(key) { mutableStateOf(setOf<Int>()) }
+                            if (reach(emptySet()).isNotEmpty()) Btn(if (showJoin) "✕ إخفاء الدمج" else "🔗 دمج", Coming, all) { showJoin = !showJoin }
+                            if (showJoin) {
+                                Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    (reach(chosen) + chosen).distinct().sorted().chunked(2).forEach { row ->
+                                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+                                            row.forEach { n ->
+                                                val on = n in chosen
+                                                TableShape(Hall.num("$f-$n"), chairs[n - 1], if (on) "✓ محددة" else "فارغة", "",
+                                                    if (on) Coming else Free, Modifier.width(96.dp)) {
+                                                    var next = if (on) chosen - n else chosen + n
+                                                    // عند إلغاء طاولة وسطى تسقط التي انقطعت عن المجموعة
+                                                    if (on) {
+                                                        var linked = setOf<Int>()
+                                                        repeat(next.size) { linked = linked + next.filter { m -> (linked + me).any { touches(map, f.toInt(), chairs, it, m) } } }
+                                                        next = linked
+                                                    }
+                                                    chosen = next
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                val total = chairs[me - 1] + chosen.sumOf { chairs[it - 1] }
+                                Btn("✓ ادمج ($total كراسي)", Free, all, enabled = chosen.isNotEmpty()) {
+                                    val group = (listOf(key) + chosen.sorted().map { "$f-$it" }).joinToString("+")
+                                    scope.launch {
+                                        val reply = send(ip, "$code|JOIN|$group")
+                                        if (reply != null) remote = reply
+                                        android.widget.Toast.makeText(c, if (reply == null) "لم يصل طلب الدمج. لا تلصق الطاولات" else "أُرسل للاستقبال. انتظر رقم الدور على الطاولات", android.widget.Toast.LENGTH_LONG).show()
+                                    }
+                                    ask = null
+                                }
+                            }
                         }
                     }
                 }
@@ -1047,17 +1081,21 @@ private fun MapGrid(items: Map<String, Item>, chairs: List<Int>, spare: Int = 0,
 // دائرية لكرسيين، مربعة حتى خمسة، وعريضة من ستة فأكثر
 @Composable
 private fun TableShape(number: Int, chairs: Int, status: String, section: String, color: Color, modifier: Modifier, big: Boolean = false, onClick: () -> Unit) {
+    // حجم الطاولة ثابت، فلا يكبر خطها مع إعداد الخط وإلا انقص الكلام من الأسفل
+    val d = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides if (big) d else Density(d.density, minOf(d.fontScale, 1f))) {
     Box(modifier.heightIn(min = if (big) 100.dp else 84.dp), contentAlignment = Alignment.Center) {
         val size = if (chairs >= 6) Modifier.fillMaxWidth() else Modifier.widthIn(max = if (big) 96.dp else 80.dp).fillMaxWidth()
         Box(size.drawBehind { drawChairs(chairs, color) }.padding(8.dp)) {
         Raised(color, Modifier.fillMaxWidth(), if (chairs <= 2) CircleShape else RoundedCornerShape(12.dp), onClick) {
-            Text("$number", color = Color.White, fontSize = if (big) 32.sp else 20.sp, fontWeight = FontWeight.Bold)
-            Text(status, color = Color.White, fontSize = if (big) 15.sp else 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text("$number", color = Color.White, fontSize = if (big) 32.sp else 20.sp, lineHeight = 1.2.em, fontWeight = FontWeight.Bold)
+            if (status.isNotEmpty()) Text(status, color = Color.White, fontSize = if (big) 15.sp else 11.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
             Text(when (chairs) { 1 -> "كرسي"; 2 -> "كرسيان"; in 3..10 -> "$chairs كراسي"; else -> "$chairs كرسي" },
-                color = Color.White, fontSize = if (big) 14.sp else 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            if (!big && section.isNotEmpty()) Text(section.trim(), color = Color.White, fontSize = 10.sp, maxLines = 1)
+                color = Color.White, fontSize = if (big) 14.sp else 12.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
+            if (!big && section.isNotEmpty()) Text(section.trim(), color = Color.White, fontSize = 10.sp, lineHeight = 1.35.em, maxLines = 1)
         }
         }
+    }
     }
 }
 
@@ -1106,6 +1144,7 @@ private fun Marker(id: String, modifier: Modifier, selected: Boolean = false) {
 }
 
 // ترتيب الخريطة: اسحب أي عنصر بإصبعك إلى مكانه
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MapEditor() {
     val c = LocalContext.current
@@ -1130,7 +1169,7 @@ private fun MapEditor() {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         (1..floors.size).forEach { n -> FilterChip(f == n, { floor = n; picked = null }, { Text("طابق $n") }) }
     }
-    Row(Modifier.horizontalScroll(rememberScrollState())) {
+    FlowRow {
         listOf("H" to "+ جدار أفقي", "V" to "+ جدار عمودي", "K" to "+ مطبخ", "D" to "+ مدخل", "W" to "+ شباك")
             .forEach { (p, label) -> TextButton({ add(p) }) { Text(label) } }
     }
@@ -1143,13 +1182,17 @@ private fun MapEditor() {
         val p = edit(items.getValue(id))
         save(items + (id to p.copy(x = p.x.coerceIn(0, maxOf(1000 - sizeOf(id, p, chairs).first, 0)))))
     }
-    Row(Modifier.horizontalScroll(rememberScrollState())) {
+    FlowRow {
         TextButton({ change { it.copy(scale = (it.scale + 10).coerceAtMost(150)) } }, enabled = isTable) { Text("➕ تكبير") }
-        TextButton({ change { it.copy(scale = (it.scale - 10).coerceAtLeast(60)) } }, enabled = isTable) { Text("➖ تصغير") }
+        TextButton({ change { it.copy(scale = (it.scale - 10).coerceAtLeast(30)) } }, enabled = isTable) { Text("➖ تصغير") }
         TextButton({ change { it.copy(rot = (it.rot + 45) % 360) } }, enabled = isTable) { Text("⟳ تدوير") }
         TextButton({ change { it.copy(scale = 100, rot = 0) } }, enabled = isTable) { Text("الأصلي") }
         TextButton({ change { it.copy(len = (it.len + 100).coerceAtMost(1000)) } }, enabled = isWall) { Text("أطول") }
         TextButton({ change { it.copy(len = (it.len - 100).coerceAtLeast(200)) } }, enabled = isWall) { Text("أقصر") }
+        // كل طاولات الطابق دفعة واحدة
+        fun all(step: Int) = save(items.mapValues { (id, p) -> if (id.first().isDigit()) p.copy(scale = (p.scale + step).coerceIn(30, 150)) else p })
+        TextButton({ all(-10) }) { Text("➖ تصغير الكل") }
+        TextButton({ all(10) }) { Text("➕ تكبير الكل") }
         TextButton({ sel?.let { save(items - it) }; picked = null }, enabled = sel != null && !isTable) { Text("حذف") }
     }
     MapGrid(items, chairs, spare = TH, overlay = { id ->
@@ -1207,7 +1250,6 @@ class AlertService : Service() {
     @Suppress("DEPRECATION")
     override fun onCreate() {
         super.onCreate()
-        LocalWifi.start(this)
         val n = note("الربط", "طابور المطعم: التنبيهات تعمل", 2)
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         else startForeground(1, n)
