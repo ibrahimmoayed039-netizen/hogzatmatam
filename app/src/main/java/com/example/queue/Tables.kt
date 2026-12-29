@@ -130,16 +130,16 @@ object Hall {
     var joined by mutableStateOf(setOf<String>()) // مجموعة مدمجة "1-2+1-3+1-4"
     private fun saveJoined(c: Context, new: Set<String>) { joined = new; c.hallPrefs().edit().putStringSet("joined", new).apply() }
     fun partners(key: String): List<String> = joined.map { it.split("+") }.firstOrNull { key in it }.orEmpty() - key
-    // أزواج فارغة متجاورة في الخريطة تكفي العدد معاً، الأقل كراسي أولاً
+    // كل زوج فارغ في الطابق نفسه يكفي العدد معاً: المتجاورتان أولاً، ثم الأقل كراسي
     fun pairs(people: Int, family: Boolean, forId: Long): List<Triple<String, String, Int>> {
         val open = free(1, family, forId).toMap()
         return parse(config).flatMapIndexed { f, chairs ->
             chairs.indices.flatMap { i -> (i + 1 until chairs.size).mapNotNull { j ->
                 val a = "${f + 1}-${i + 1}"; val b = "${f + 1}-${j + 1}"
                 val total = chairs[i] + chairs[j]
-                if (a in open && b in open && total >= people && touches(map, f + 1, chairs, i + 1, j + 1)) Triple(a, b, total) else null
+                if (a in open && b in open && total >= people) Triple(a, b, total) else null
             } }
-        }.sortedBy { it.third }
+        }.sortedWith(compareBy<Triple<String, String, Int>>({ (a, b) -> !touches(map, a.substringBefore("-").toInt(), parse(config)[a.substringBefore("-").toInt() - 1], a.substringAfter("-").toInt(), b.substringAfter("-").toInt()) }, { it.third }))
     }
     fun assign(c: Context, key: String, number: Int, second: String, vararg more: String) {
         val group = listOf(key, second) + more
@@ -713,28 +713,19 @@ fun Tables(manager: Boolean) {
                                 val other = "$f-$n"
                                 n != me && other !in busy && other !in coming && other !in prep && other !in callingTables
                             }
-                            // ما يلامس المجموعة المختارة، مباشرة أو عبر طاولة منها
-                            fun reach(from: Set<Int>) = open.filter { n -> (from + me).any { touches(map, f.toInt(), chairs, it, n) } }
                             var showJoin by remember(key) { mutableStateOf(false) }
                             var chosen by remember(key) { mutableStateOf(setOf<Int>()) }
-                            if (reach(emptySet()).isNotEmpty()) Btn(if (showJoin) "✕ إخفاء الدمج" else "🔗 دمج", Coming, all) { showJoin = !showJoin }
+                            if (open.isNotEmpty()) Btn(if (showJoin) "✕ إخفاء الدمج" else "🔗 دمج", Coming, all) { showJoin = !showJoin }
                             if (showJoin) {
                                 Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    (reach(chosen) + chosen).distinct().sorted().chunked(2).forEach { row ->
+                                    (open + chosen).distinct().sorted().chunked(2).forEach { row ->
                                         Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
                                             row.forEach { n ->
                                                 val on = n in chosen
                                                 TableShape(Hall.num("$f-$n"), chairs[n - 1], if (on) "✓ محددة" else "فارغة", "",
                                                     if (on) Coming else Free, Modifier.width(96.dp)) {
-                                                    var next = if (on) chosen - n else chosen + n
-                                                    // عند إلغاء طاولة وسطى تسقط التي انقطعت عن المجموعة
-                                                    if (on) {
-                                                        var linked = setOf<Int>()
-                                                        repeat(next.size) { linked = linked + next.filter { m -> (linked + me).any { touches(map, f.toInt(), chairs, it, m) } } }
-                                                        next = linked
-                                                    }
-                                                    chosen = next
+                                                    chosen = if (on) chosen - n else chosen + n
                                                 }
                                             }
                                         }
@@ -1055,7 +1046,7 @@ private fun MapGrid(items: Map<String, Item>, chairs: List<Int>, spare: Int = 0,
                     item: @Composable BoxScope.(String, Modifier) -> Unit) {
     val height = (items.maxOfOrNull { (id, p) -> p.y + sizeOf(id, p, chairs).second } ?: TH) + spare
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val u = maxOf(maxWidth, 360.dp) / 1000
+        val u = maxWidth / 1000 // بعرض الشاشة دائماً حتى لا تُقص الطاولة الطرفية
         val base = 360.dp / 1000
         Box(Modifier.horizontalScroll(rememberScrollState())) {
             Box(Modifier.size(u * 1000, u * height), contentAlignment = AbsoluteAlignment.TopLeft) {
@@ -1083,15 +1074,15 @@ private fun MapGrid(items: Map<String, Item>, chairs: List<Int>, spare: Int = 0,
 private fun TableShape(number: Int, chairs: Int, status: String, section: String, color: Color, modifier: Modifier, big: Boolean = false, onClick: () -> Unit) {
     // حجم الطاولة ثابت، فلا يكبر خطها مع إعداد الخط وإلا انقص الكلام من الأسفل
     val d = LocalDensity.current
-    CompositionLocalProvider(LocalDensity provides if (big) d else Density(d.density, minOf(d.fontScale, 1f))) {
+    CompositionLocalProvider(LocalDensity provides Density(d.density, minOf(d.fontScale, 1f))) {
     Box(modifier.heightIn(min = if (big) 100.dp else 84.dp), contentAlignment = Alignment.Center) {
         val size = if (chairs >= 6) Modifier.fillMaxWidth() else Modifier.widthIn(max = if (big) 96.dp else 80.dp).fillMaxWidth()
         Box(size.drawBehind { drawChairs(chairs, color) }.padding(8.dp)) {
         Raised(color, Modifier.fillMaxWidth(), if (chairs <= 2) CircleShape else RoundedCornerShape(12.dp), onClick) {
-            Text("$number", color = Color.White, fontSize = if (big) 32.sp else 20.sp, lineHeight = 1.2.em, fontWeight = FontWeight.Bold)
-            if (status.isNotEmpty()) Text(status, color = Color.White, fontSize = if (big) 15.sp else 11.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text("$number", color = Color.White, fontSize = if (big) 28.sp else 20.sp, lineHeight = 1.2.em, fontWeight = FontWeight.Bold)
+            if (status.isNotEmpty()) Text(status, color = Color.White, fontSize = if (big) 14.sp else 11.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
             Text(when (chairs) { 1 -> "كرسي"; 2 -> "كرسيان"; in 3..10 -> "$chairs كراسي"; else -> "$chairs كرسي" },
-                color = Color.White, fontSize = if (big) 14.sp else 12.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
+                color = Color.White, fontSize = if (big) 13.sp else 12.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
             if (!big && section.isNotEmpty()) Text(section.trim(), color = Color.White, fontSize = 10.sp, lineHeight = 1.35.em, maxLines = 1)
         }
         }

@@ -92,7 +92,6 @@ class QueueViewModel(app: Application) : AndroidViewModel(app) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        LocalWifi.start(this)
         val prefs = getSharedPreferences("settings", MODE_PRIVATE)
         NIGHT = prefs.getBoolean("night", false)
         FONT = prefs.getFloat("font", 1f)
@@ -395,7 +394,7 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
             if (!LICENSED && !blocked) Text("نسخة تجريبية: $USED من $TRIAL_LIMIT طلبات", color = Muted)
             OutlinedTextField(name, { name = it.take(30) }, Modifier.fillMaxWidth(),
                 label = { Text("اسم الزبون (اختياري)") }, singleLine = true, shape = Round)
-            NumberField(phone, "رقم الهاتف") { phone = it }
+            NumberField(phone, "رقم الهاتف (اختياري)") { phone = it }
             NumberField(people, "عدد الأفراد") { people = it }
             parseCounts(QUICK_COUNTS).chunked(4).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -415,7 +414,8 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
                 }
             }
             val count = people.toIntOrNull() ?: 0
-            val existing = list.firstOrNull { intl(it.phone) == intl(phone) }
+            val existing = if (phone.isEmpty()) null else list.firstOrNull { intl(it.phone) == intl(phone) }
+            val phoneOk = phone.isEmpty() || phone.length >= 8
             if (existing != null) Text(
                 "⚠️ الرقم مسجل في الطابور بالدور ${existing.number}",
                 color = Accent, fontWeight = FontWeight.Bold)
@@ -429,7 +429,7 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
             if (!reserve && count in 1..30) Text("⏳ قبلك: $ahead", Modifier.fillMaxWidth(),
                 color = Accent, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             Btn(if (reserve) "✓ حجز" else "✓ تسجيل", Teal, Modifier.fillMaxWidth(),
-                !busy && !blocked && existing == null && phone.length >= 8 && count in 1..30 &&
+                !busy && !blocked && existing == null && phoneOk && count in 1..30 &&
                     (!reserve || at > System.currentTimeMillis())) {
                 busy = true
                 if (reserve) vm.reserve(phone, count, family, name.trim(), at) {
@@ -437,6 +437,15 @@ fun Register(vm: QueueViewModel, list: List<Ticket>) {
                     name = ""; phone = ""; people = ""; busy = false; at = 0L; reserve = false
                 } else vm.register(phone, count, family, name.trim()) {
                     Toast.makeText(context, "تم التسجيل، رقم الدور ${it.number}، قبلك: $ahead", Toast.LENGTH_LONG).show()
+                    name = ""; phone = ""; people = ""; busy = false
+                }
+            }
+            // زبون حاضر: يكفي عدد المقاعد، ثم تُختار له الطاولة مباشرة
+            if (!reserve) Btn("⚡ دخول سريع", Green, Modifier.fillMaxWidth(),
+                !busy && !blocked && existing == null && phoneOk && count in 1..30) {
+                busy = true
+                vm.register(phone, count, family, name.trim()) {
+                    if (Hall.config.isEmpty()) vm.update(it.copy(status = Status.SEATED)) else Hall.seating = it
                     name = ""; phone = ""; people = ""; busy = false
                 }
             }
@@ -523,8 +532,10 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
             confirmButton = {
                 if (next != null) Row {
                     TextButton({ call {} }) { Text("📢 نادِه") }
-                    TextButton({ call { context.whatsapp(it) } }) { Text("واتساب") }
-                    TextButton({ call { context.sms(it) } }) { Text("SMS") }
+                    if (next.phone.isNotEmpty()) {
+                        TextButton({ call { context.whatsapp(it) } }) { Text("واتساب") }
+                        TextButton({ call { context.sms(it) } }) { Text("SMS") }
+                    }
                 }
             },
             dismissButton = { TextButton({ picked = null }) { Text("إلغاء") } })
@@ -592,7 +603,7 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                     Column {
                         if (t.name.isNotEmpty()) Text(t.name, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text("${t.people} أفراد • ${if (t.family) "عائلة" else "شباب"}", fontWeight = FontWeight.Bold)
-                        Text(t.phone, color = Muted, fontSize = 13.sp)
+                        if (t.phone.isNotEmpty()) Text(t.phone, color = Muted, fontSize = 13.sp)
                         tableOf(t)?.let { Text("🪑 طاولة ${Hall.num(it)} · الطابق ${it.substringBefore("-")}", color = Accent, fontWeight = FontWeight.Bold) }
                         if (t.reservedFor > 0) Text("🗓 حجز ${reservedText(t.reservedFor)}", color = Accent, fontWeight = FontWeight.Bold)
                         Text("🕒 سُجّل ${clock(t.createdAt)} • ${waited(now - t.createdAt)}", color = Muted, fontSize = 12.sp)
@@ -608,8 +619,10 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                     val minutes = (it + 4) / 5 * 5
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(if (minutes == 0) "⏳ متاحة الآن" else "⏳ نحو $minutes د", Modifier.weight(1.2f), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Btn("📩 واتساب", Green, Modifier.weight(1f), small = true) { context.sendWait(t, minutes, true) }
-                        Btn("📩 SMS", Teal, Modifier.weight(1f), small = true) { context.sendWait(t, minutes, false) }
+                        if (t.phone.isNotEmpty()) {
+                            Btn("📩 واتساب", Green, Modifier.weight(1f), small = true) { context.sendWait(t, minutes, true) }
+                            Btn("📩 SMS", Teal, Modifier.weight(1f), small = true) { context.sendWait(t, minutes, false) }
+                        }
                     }
                 }
                 fun call(send: () -> Unit) {
@@ -633,9 +646,11 @@ fun Queue(vm: QueueViewModel, list: List<Ticket>) {
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Btn("واتساب", Green, Modifier.weight(1f), small = true) { call { context.whatsapp(t) } }
-                    Btn("SMS", Teal, Modifier.weight(1f), small = true) { call { context.sms(t) } }
-                    Btn("اتصال", Color(0xFF1D4ED8), Modifier.weight(1f), small = true) { call { context.dial(t) } }
+                    if (t.phone.isNotEmpty()) {
+                        Btn("واتساب", Green, Modifier.weight(1f), small = true) { call { context.whatsapp(t) } }
+                        Btn("SMS", Teal, Modifier.weight(1f), small = true) { call { context.sms(t) } }
+                        Btn("اتصال", Color(0xFF1D4ED8), Modifier.weight(1f), small = true) { call { context.dial(t) } }
+                    }
                     Btn("شاشة", Primary, Modifier.weight(1f), small = true) { call {} }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -701,9 +716,9 @@ fun Reservations(vm: QueueViewModel, list: List<Ticket>) {
                 Text(if (left < 60) "بعد $left د" else "بعد ${left / 60} س ${left % 60} د", color = Muted)
                 if (t.name.isNotEmpty()) Text(t.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text("${t.people} أفراد • ${if (t.family) "عائلة" else "شباب"}", fontWeight = FontWeight.Bold)
-                Text(t.phone, color = Muted)
+                if (t.phone.isNotEmpty()) Text(t.phone, color = Muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Btn("اتصال", Color(0xFF1D4ED8), Modifier.weight(1f)) { context.dial(t) }
+                    if (t.phone.isNotEmpty()) Btn("اتصال", Color(0xFF1D4ED8), Modifier.weight(1f)) { context.dial(t) }
                     Btn("▶ تفعيل الآن", Green, Modifier.weight(1f)) { vm.activateNow(t) }
                 }
                 BookTable(t)
