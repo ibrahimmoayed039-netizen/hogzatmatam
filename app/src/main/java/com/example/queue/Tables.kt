@@ -227,11 +227,27 @@ object Hall {
     // المدمجتان تتغيران معاً، وتُحسب الجلسة مرة واحدة، وينفك الدمج عند التفريغ
     fun mark(c: Context, key: String, full: Boolean) {
         val others = partners(key)
+        val arrived = if (full) coming[key] else null
+        arrived?.let { seatTicket(c, it) }
         markOne(c, key, full, true)
         if (others.isNotEmpty()) {
             others.forEach { markOne(c, it, full, false) }
             if (!full) saveJoined(c, joined.filterNot { key in it.split("+") }.toSet())
         }
+    }
+    // جلس من نودي إلى هذه الطاولة: يخرج من طابور الاستقبال ولو لم يُضغط «دخل»
+    private fun seatTicket(c: Context, number: Int) {
+        val app = c.applicationContext
+        Thread {
+            runBlocking {
+                val dao = AppDb.get(app).dao()
+                val t = dao.active().first().lastOrNull { it.status == Status.CALLED && it.number == number }
+                if (t != null) {
+                    dao.update(t.copy(status = Status.SEATED))
+                    Handler(Looper.getMainLooper()).post { unbook(app, t.id) }
+                }
+            }
+        }.start()
     }
     private fun markOne(c: Context, key: String, full: Boolean, record: Boolean) {
         if (key in coming) { coming = coming - key; saveComing(c) }
@@ -1079,11 +1095,11 @@ private fun TableShape(number: Int, chairs: Int, status: String, section: String
         val size = if (chairs >= 6) Modifier.fillMaxWidth() else Modifier.widthIn(max = if (big) 96.dp else 80.dp).fillMaxWidth()
         Box(size.drawBehind { drawChairs(chairs, color) }.padding(8.dp)) {
         Raised(color, Modifier.fillMaxWidth(), if (chairs <= 2) CircleShape else RoundedCornerShape(12.dp), onClick) {
-            Text("$number", color = Color.White, fontSize = if (big) 28.sp else 20.sp, lineHeight = 1.2.em, fontWeight = FontWeight.Bold)
-            if (status.isNotEmpty()) Text(status, color = Color.White, fontSize = if (big) 14.sp else 11.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text("$number", color = Color.White, fontSize = if (big) 22.sp else 20.sp, lineHeight = if (big) 1.15.em else 1.2.em, fontWeight = FontWeight.Bold)
+            if (status.isNotEmpty()) Text(status, color = Color.White, fontSize = if (big) 13.sp else 11.sp, lineHeight = if (big) 1.2.em else 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
             Text(when (chairs) { 1 -> "كرسي"; 2 -> "كرسيان"; in 3..10 -> "$chairs كراسي"; else -> "$chairs كرسي" },
-                color = Color.White, fontSize = if (big) 13.sp else 12.sp, lineHeight = 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
-            if (!big && section.isNotEmpty()) Text(section.trim(), color = Color.White, fontSize = 10.sp, lineHeight = 1.35.em, maxLines = 1)
+                color = Color.White, fontSize = 12.sp, lineHeight = if (big) 1.2.em else 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
+            if (section.isNotEmpty()) Text(section.trim(), color = Color.White, fontSize = if (big) 12.sp else 10.sp, lineHeight = if (big) 1.2.em else 1.35.em, fontWeight = FontWeight.Bold, maxLines = 1)
         }
         }
     }
